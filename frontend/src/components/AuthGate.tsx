@@ -1,0 +1,582 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  LockKeyhole,
+  Mail,
+  Send,
+} from 'lucide-react';
+import {
+  authenticate,
+  authenticateWithGoogle,
+  fetchAuthProviders,
+  logout,
+  resetPasswordWithOtp,
+  savedSession,
+  sendEmailOtp,
+  sessionExpired,
+  updateSession,
+  verifySession,
+  type AuthProviders,
+  type LoginSession,
+  type Shop,
+} from '../api';
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (config: {
+            client_id: string;
+            callback: (response: { credential?: string }) => void;
+          }) => void;
+          renderButton: (
+            parent: HTMLElement,
+            options: {
+              theme?: 'outline' | 'filled_blue' | 'filled_black';
+              size?: 'large' | 'medium' | 'small';
+              text?: 'signin_with' | 'signup_with' | 'continue_with';
+              shape?: 'rectangular' | 'pill';
+              width?: number;
+              locale?: string;
+            },
+          ) => void;
+        };
+      };
+    };
+  }
+}
+
+interface AuthGateProps {
+  children: (shop: Shop, signOut: () => void) => ReactNode;
+}
+
+type AuthMode = 'login' | 'register' | 'reset';
+
+export function AuthGate({ children }: AuthGateProps) {
+  const [session, setSession] = useState<LoginSession | null>(null);
+  const [checking, setChecking] = useState(() => Boolean(savedSession()));
+  const [providers, setProviders] = useState<AuthProviders | null>(null);
+
+  const [mode, setMode] = useState<AuthMode>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [sendingOtp, setSendingOtp] = useState(false);
+
+  const [visible, setVisible] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [infoMessage, setInfoMessage] = useState('');
+
+  const [googleFailed, setGoogleFailed] = useState(false);
+  const [providersFailed, setProvidersFailed] = useState(false);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchAuthProviders()
+      .then((p) => {
+        if (active) setProviders(p);
+      })
+      .catch(() => {
+        if (active) setProvidersFailed(true);
+      });
+
+    const expire = () => {
+      setSession(null);
+      setMode('login');
+      setInfoMessage('');
+      setPassword('');
+      setOtpCode('');
+      setVisible(false);
+      setErrorMessage('Phiên đã hết hạn. Hãy đăng nhập lại để tiếp tục.');
+    };
+    window.addEventListener(sessionExpired, expire);
+    const saved = savedSession();
+    if (saved) {
+      verifySession()
+        .then((shop) => {
+          if (active) setSession({ ...saved, user: shop });
+        })
+        .catch(() => {
+          if (active) {
+            updateSession(null);
+            expire();
+          }
+        })
+        .finally(() => {
+          if (active) setChecking(false);
+        });
+    } else {
+      updateSession(null);
+      setChecking(false);
+    }
+    return () => {
+      active = false;
+      window.removeEventListener(sessionExpired, expire);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    const timer = window.setTimeout(
+      () => {
+        updateSession(null);
+        window.dispatchEvent(new Event(sessionExpired));
+      },
+      Math.max(0, session.expires_at * 1000 - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [session]);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = window.setTimeout(() => setOtpCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [otpCooldown]);
+
+  // Load & render Google Identity Services button when GOOGLE_CLIENT_ID is configured
+  useEffect(() => {
+    if (session || checking) return;
+    const clientId = providers?.google_client_id?.trim();
+    if (!clientId || !googleBtnRef.current) return;
+
+    let cancelled = false;
+
+    const mountGoogleButton = () => {
+      if (cancelled || !window.google?.accounts?.id || !googleBtnRef.current) return;
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        callback: async (resp) => {
+          if (cancelled || !resp.credential) return;
+          setErrorMessage('');
+          setInfoMessage('');
+          setPending(true);
+          try {
+            const next = await authenticateWithGoogle(resp.credential);
+            if (cancelled) return;
+            setPassword('');
+            setOtpCode('');
+            setMode('login');
+            updateSession(next);
+            setSession(next);
+          } catch (err) {
+            setErrorMessage(
+              err instanceof Error ? err.message : 'Đăng nhập Google thất bại. Vui lòng thử lại.',
+            );
+          } finally {
+            setPending(false);
+          }
+        },
+      });
+      googleBtnRef.current.innerHTML = '';
+      window.google.accounts.id.renderButton(googleBtnRef.current, {
+        theme: 'outline',
+        size: 'large',
+        text: 'continue_with',
+        shape: 'rectangular',
+        width: 350,
+        locale: 'vi',
+      });
+    };
+
+    const existingScript = document.getElementById('google-gsi-client') as HTMLScriptElement | null;
+    if (window.google?.accounts?.id) {
+      mountGoogleButton();
+    } else if (existingScript) {
+      existingScript.addEventListener('load', mountGoogleButton);
+      return () => {
+        cancelled = true;
+        existingScript.removeEventListener('load', mountGoogleButton);
+      };
+    } else {
+      const script = document.createElement('script');
+      script.id = 'google-gsi-client';
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.onload = mountGoogleButton;
+      script.onerror = () => setGoogleFailed(true);
+      document.head.appendChild(script);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [providers?.google_client_id, session, checking, mode]);
+
+  const switchMode = (nextMode: AuthMode) => {
+    setMode(nextMode);
+    setOtpCooldown(0);
+    setPassword('');
+    setOtpCode('');
+
+    setErrorMessage('');
+    setInfoMessage('');
+    setVisible(false);
+  };
+
+  async function signOut() {
+    const revoke = logout();
+    updateSession(null);
+    setSession(null);
+    setVisible(false);
+    setMode('login');
+    setEmail('');
+    setPassword('');
+    setOtpCode('');
+
+    setErrorMessage('');
+    setInfoMessage('');
+    window.history.replaceState(null, '', window.location.pathname);
+    setPending(true);
+    try {
+      await revoke;
+    } catch {
+      setErrorMessage('Đã thoát trên tab này. Chưa xác nhận được việc thu hồi phiên trên máy chủ.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function handleRequestOtp() {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setErrorMessage('Vui lòng nhập địa chỉ email hợp lệ trước khi nhận mã OTP.');
+      return;
+    }
+    const purpose = mode === 'reset' ? 'reset' : 'register';
+    setSendingOtp(true);
+    setErrorMessage('');
+    setInfoMessage('');
+
+    try {
+      const res = await sendEmailOtp(trimmedEmail, purpose);
+      setInfoMessage(res.message);
+      setOtpCooldown(45);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Không thể gửi mã OTP lúc này.',
+      );
+    } finally {
+      setSendingOtp(false);
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending || sendingOtp) return;
+    setErrorMessage('');
+    setInfoMessage('');
+    setPending(true);
+
+    try {
+      if (mode === 'reset') {
+        const next = await resetPasswordWithOtp(email, otpCode, password);
+        updateSession(next);
+        setSession(next);
+      } else if (mode === 'register') {
+        const next = await authenticate('register', email, password, otpCode);
+        updateSession(next);
+        setSession(next);
+      } else {
+        const next = await authenticate('login', email, password);
+        updateSession(next);
+        setSession(next);
+      }
+      setPassword('');
+      setOtpCode('');
+
+      setVisible(false);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error && !(error instanceof TypeError)
+          ? error.message
+          : 'Không thể kết nối máy chủ. Vui lòng thử lại.',
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (checking) {
+    return (
+      <p role="status" className="p-8 text-center text-slate-600">
+        Đang xác thực phiên…
+      </p>
+    );
+  }
+  if (session) return children(session.user, signOut);
+
+  const registering = mode === 'register';
+  const resetting = mode === 'reset';
+  const googleEnabled = Boolean(providers?.google_enabled && providers.google_client_id);
+  const otpRequiredOnSignup = Boolean(providers?.require_signup_otp);
+
+  return (
+    <main className="grid min-h-screen place-items-center bg-[var(--color-background)] px-4 py-10">
+      <div className="w-full max-w-[430px]">
+        <div className="mb-6 flex items-center justify-center gap-2.5 text-xl font-bold text-[var(--color-heading)]">
+          <span className="rounded-xl bg-[var(--color-primary)] p-2.5 text-white">
+            <Activity className="h-6 w-6" aria-hidden="true" />
+          </span>
+          ReviewPulse <span className="rounded bg-blue-100 px-1.5 py-0.5 text-sm">VN</span>
+        </div>
+
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+          <h1 className="text-2xl font-bold text-slate-900">
+            {resetting
+              ? 'Khôi phục mật khẩu'
+              : registering
+                ? 'Tạo tài khoản shop'
+                : 'Đăng nhập'}
+          </h1>
+          <p className="mt-1.5 text-sm leading-5 text-slate-600">
+            {new URLSearchParams(location.search).has('session')
+              ? 'Dùng đúng tài khoản đã gửi đánh giá từ Chrome Extension để mở báo cáo này.'
+              : resetting
+                ? 'Nhận mã OTP 6 chữ số qua email để đặt lại mật khẩu mới.'
+                : registering
+                  ? 'Mỗi tài khoản có kho báo cáo, hạn mức AI và cấu hình Bot riêng.'
+                  : 'Mở kho báo cáo đánh giá và công cụ tối ưu của shop.'}
+          </p>
+
+          {providersFailed && (
+            <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
+              Chưa kết nối được dịch vụ đăng nhập.{' '}
+              <button type="button" className="font-semibold underline" onClick={() => window.location.reload()}>Thử lại</button>
+            </p>
+          )}
+
+          {providers?.registration_open === false && !resetting && (
+            <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
+              Hệ thống hiện tạm khóa đăng ký tài khoản mới. Các shop đã có tài khoản vẫn đăng nhập bình thường.
+            </p>
+          )}
+
+          {providers?.registration_open !== false && providers?.signup_by_invitation && !resetting && (
+            <p className="mt-3 rounded-lg bg-blue-50 p-3 text-xs text-blue-900">
+              Đăng ký mới chỉ dành cho địa chỉ email được mời.
+            </p>
+          )}
+
+          {!resetting && googleEnabled && (
+            <div className="mt-5">
+              {googleFailed
+                ? <p role="alert" className="text-sm text-amber-800">Không thể kết nối Google. Hãy kiểm tra mạng và tải lại trang.</p>
+                : <div className="flex justify-center overflow-hidden" ref={googleBtnRef} />}
+              <div className="relative my-5 flex items-center justify-center">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-slate-200" />
+                </div>
+                <span className="relative bg-white px-3 text-xs font-medium text-slate-400">
+                  hoặc dùng Email &amp; Mật khẩu
+                </span>
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={submit} className="mt-5 space-y-4">
+            {/* Email input */}
+            <div>
+              <label htmlFor="shop-email" className="text-sm font-semibold text-slate-800">
+                Email
+              </label>
+              <div className="relative mt-1.5">
+                <Mail
+                  className="absolute top-3 left-3 h-4 w-4 text-slate-500"
+                  aria-hidden="true"
+                />
+                <input
+                  type="email"
+                  id="shop-email"
+                  name="email"
+                  required
+                  value={email}
+                  disabled={pending || sendingOtp}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setOtpCode('');
+                    setInfoMessage('');
+                  }}
+                  autoComplete="username"
+                  maxLength={254}
+                  className="w-full rounded-lg border border-slate-300 py-2.5 pr-3 pl-10 text-sm"
+                />
+              </div>
+            </div>
+
+            {/* OTP Verification block (Register or Reset Password) */}
+            {((registering && otpRequiredOnSignup) || resetting) && (
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="shop-otp" className="text-sm font-semibold text-slate-800">
+                    Mã xác thực email (6 số)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={pending || sendingOtp || otpCooldown > 0}
+                    onClick={handleRequestOtp}
+                    className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline"
+                  >
+                    {sendingOtp ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {otpCooldown > 0
+                        ? `Gửi lại sau ${otpCooldown}s`
+                        : 'Gửi mã OTP'}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="relative mt-1.5">
+                  <KeyRound
+                    className="absolute top-3 left-3 h-4 w-4 text-slate-500"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="shop-otp"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="\d{6}"
+                    maxLength={6}
+                    required={resetting || otpRequiredOnSignup}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Nhập 6 chữ số"
+                    autoComplete="one-time-code"
+                    className="font-mono-num w-full rounded-lg border border-slate-300 py-2.5 pr-3 pl-10 text-sm tracking-widest"
+                  />
+                </div>
+
+              </div>
+            )}
+
+            {/* Password / New Password input */}
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="shop-password" className="text-sm font-semibold text-slate-800">
+                  {resetting ? 'Mật khẩu mới' : 'Mật khẩu'}
+                </label>
+                {mode === 'login' && providers?.email_delivery_enabled && (
+                  <button
+                    type="button"
+                    disabled={pending || sendingOtp}
+                    onClick={() => switchMode('reset')}
+                    className="text-xs font-semibold text-[var(--color-primary)] hover:underline"
+                  >
+                    Quên mật khẩu?
+                  </button>
+                )}
+              </div>
+              <div className="relative mt-1.5">
+                <LockKeyhole
+                  className="absolute top-3 left-3 h-4 w-4 text-slate-500"
+                  aria-hidden="true"
+                />
+                <input
+                  key={mode}
+                  id="shop-password"
+                  type={visible ? 'text' : 'password'}
+                  name="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  minLength={mode === 'login' ? 1 : 12}
+                  maxLength={128}
+                  aria-describedby={mode !== 'login' ? 'password-hint' : undefined}
+                  className="w-full rounded-lg border border-slate-300 px-10 py-2.5 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setVisible(!visible)}
+                  className="absolute inset-y-0 right-0 grid w-10 place-items-center rounded-lg text-slate-500 hover:text-blue-800"
+                  aria-label={visible ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                >
+                  {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+              {mode !== 'login' && (
+                <p id="password-hint" className="mt-1.5 text-xs text-slate-600">
+                  Dùng từ 12 đến 128 ký tự.
+                </p>
+              )}
+            </div>
+
+            {infoMessage && (
+              <p
+                role="status"
+                className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs leading-relaxed text-emerald-900"
+              >
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                <span>{infoMessage}</span>
+              </p>
+            )}
+
+            {errorMessage && (
+              <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">
+                {errorMessage}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={pending || sendingOtp}
+              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[var(--color-primary)] px-4 py-3 text-sm font-semibold text-white hover:bg-blue-900 disabled:opacity-60"
+            >
+              <span>
+                {resetting
+                  ? 'Đặt lại mật khẩu & Đăng nhập'
+                  : registering
+                    ? 'Đăng ký tài khoản'
+                    : 'Đăng nhập'}
+              </span>
+              {pending ? <Loader2 size={16} className="animate-spin" /> : <ArrowRight size={16} />}
+            </button>
+          </form>
+
+          {(resetting || registering || providers?.email_signup_enabled) && (
+          <div className="mt-6 border-t border-slate-100 pt-5 text-center text-sm text-slate-600">
+            {resetting ? (
+              <button
+                type="button"
+                disabled={pending || sendingOtp}
+                onClick={() => switchMode('login')}
+                className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-[var(--color-primary)] hover:underline"
+              >
+                <ArrowLeft size={15} />
+                <span>Quay lại màn hình Đăng nhập</span>
+              </button>
+            ) : (
+              <>
+                {registering ? 'Đã có tài khoản?' : 'Chưa có tài khoản?'}{' '}
+                <button
+                  type="button"
+                  disabled={pending || sendingOtp}
+                  className="cursor-pointer font-semibold text-[var(--color-primary)] hover:underline"
+                  onClick={() => switchMode(registering ? 'login' : 'register')}
+                >
+                  {registering ? 'Đăng nhập' : 'Đăng ký ngay'}
+                </button>
+              </>
+            )}
+          </div>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+}

@@ -1,0 +1,333 @@
+import {
+  Activity,
+  BarChart3,
+  BellRing,
+  Camera,
+  Chrome,
+  GitCompareArrows,
+  History,
+  LogOut,
+  Menu,
+  MessageSquareText,
+  ShieldCheck,
+  CreditCard,
+  UploadCloud,
+  X,
+} from 'lucide-react';
+import type { HealthResponse, PlanId } from '../types';
+import { useDailyQuota } from '../useDailyQuota';
+import { QuotaCard } from './QuotaCard';
+import type { NavTab } from '../utils/analytics';
+
+interface SidebarProps {
+  email: string;
+  isAdmin: boolean;
+  plan?: PlanId;
+  pendingOrdersCount?: number;
+  onSignOut: () => void;
+  activeTab: NavTab;
+  onSelectTab: (tab: NavTab) => void;
+  historyCount: number;
+  hasLiveResult: boolean;
+  health: HealthResponse | null;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+}
+
+interface NavItemConfig {
+  id: NavTab;
+  label: string;
+  description: string;
+  icon: typeof BarChart3;
+  badge?: string;
+  badgeTone?: 'live' | 'alert' | 'neutral';
+  badgeLabel?: string;
+}
+
+export function Sidebar({
+  email,
+  isAdmin,
+  plan,
+  pendingOrdersCount = 0,
+  onSignOut,
+  activeTab,
+  onSelectTab,
+  historyCount,
+  hasLiveResult,
+  health,
+  mobileOpen,
+  onCloseMobile,
+}: SidebarProps) {
+  const usage = useDailyQuota();
+
+  const mainNav: NavItemConfig[] = [
+    {
+      id: 'overview',
+      label: 'Tổng quan sản phẩm',
+      description: 'KPI, biểu đồ & bằng chứng',
+      icon: BarChart3,
+      badge: hasLiveResult ? 'Live' : undefined,
+      badgeTone: 'live',
+    },
+    {
+      id: 'ingest',
+      label: 'Nạp & Quét dữ liệu',
+      description: 'CSV, Excel, dán text',
+      icon: UploadCloud,
+    },
+    {
+      id: 'compare',
+      label: 'So sánh đối thủ',
+      description: 'Đối đầu 2 sản phẩm',
+      icon: GitCompareArrows,
+    },
+    {
+      id: 'vision',
+      label: 'Soi ảnh lỗi (Vision)',
+      description: 'Đọc ảnh review 1-2 sao',
+      icon: Camera,
+    },
+    {
+      id: 'optimizer',
+      label: 'Tối ưu mô tả & CSKH',
+      description: 'AI Rewrite & mẫu trả lời',
+      icon: MessageSquareText,
+    },
+  ];
+
+  const workspaceNav: NavItemConfig[] = [
+    {
+      id: 'alerts',
+      label: 'Cảnh báo tự động',
+      description: 'Telegram / Webhook',
+      icon: BellRing,
+    },
+    {
+      id: 'history',
+      label: 'Kho báo cáo đã lưu',
+      description: 'Lịch sử phân tích của shop',
+      icon: History,
+      badge: historyCount > 0 ? String(historyCount) : undefined,
+    },
+    {
+      id: 'extension',
+      label: 'Chrome Extension',
+      description: 'Quét 1-click trên sàn',
+      icon: Chrome,
+    },
+  ];
+
+  const ownerNav: NavItemConfig[] = isAdmin
+    ? [
+        {
+          id: 'admin',
+          label: 'Quản trị hệ thống',
+          description: 'Doanh thu, Giftcode & Vận hành',
+          icon: ShieldCheck,
+          badge: pendingOrdersCount > 0 ? `${pendingOrdersCount} chờ` : 'Owner',
+          badgeTone: pendingOrdersCount > 0 ? 'alert' : 'neutral',
+          badgeLabel:
+            pendingOrdersCount > 0
+              ? `${pendingOrdersCount} đơn đang chờ đối soát`
+              : 'Chủ hệ thống',
+        },
+      ]
+    : [];
+
+  if (!isAdmin) {
+    workspaceNav.push({
+      id: 'billing',
+      label: 'Gói & thanh toán',
+      icon: CreditCard,
+      description: 'Hạn mức, Giftcode & nâng cấp',
+    });
+  }
+
+  const handleSelect = (tab: NavTab) => {
+    onSelectTab(tab);
+    onCloseMobile();
+  };
+
+  const renderNavGroup = (title: string, items: NavItemConfig[]) => (
+    <div className="space-y-1">
+      <p className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+        {title}
+      </p>
+      {items.map((item) => {
+        const Icon = item.icon;
+        const active = activeTab === item.id;
+        return (
+          <button
+            key={item.id}
+            aria-current={active ? 'page' : undefined}
+            type="button"
+            onClick={() => handleSelect(item.id)}
+            className={`group flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2.5 text-left transition-colors duration-150 [@media(max-height:820px)]:py-2 ${
+              active
+                ? 'bg-blue-50 text-[var(--color-primary)] shadow-2xs ring-1 ring-blue-200/80'
+                : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <Icon
+                className={`h-4 w-4 shrink-0 ${
+                  active ? 'text-[var(--color-primary)]' : 'text-slate-400 group-hover:text-slate-600'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold">{item.label}</span>
+                <span className="block truncate text-[11px] font-normal text-slate-500 [@media(max-height:940px)]:hidden">
+                  {item.description}
+                </span>
+              </span>
+            </span>
+            {item.badge && (
+              <span
+                aria-label={item.badgeLabel}
+                className={`ml-2 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  item.badgeTone === 'live'
+                    ? 'bg-green-100 text-green-800'
+                    : item.badgeTone === 'alert'
+                      ? 'bg-amber-100 font-bold text-amber-900 ring-1 ring-amber-300'
+                      : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {item.badge}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col overflow-y-auto bg-white">
+      {/* Brand header */}
+      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
+        <button
+          type="button"
+          onClick={() => handleSelect(isAdmin ? 'admin' : 'overview')}
+          className="flex min-w-0 cursor-pointer items-center gap-2.5 text-left"
+        >
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary)] text-white shadow-sm">
+            <Activity className="h-5 w-5" strokeWidth={2.2} aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-base font-bold tracking-tight text-[var(--color-heading)]">
+                ReviewPulse
+              </span>
+              <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-[var(--color-primary)]">
+                VN
+              </span>
+            </div>
+            <p className="truncate text-[11px] text-slate-500">E-Commerce VOC Analytics</p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onCloseMobile}
+          aria-label="Đóng thanh điều hướng"
+          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden"
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+
+      {/* Navigation groups */}
+      <nav className="min-h-32 flex-1 space-y-3 overflow-y-auto px-3 py-3" aria-label="Điều hướng chính">
+        {isAdmin && renderNavGroup('Điều hành Chủ hệ thống', ownerNav)}
+        {renderNavGroup('Phân tích VOC', mainNav)}
+        {renderNavGroup('Dữ liệu & Công cụ', workspaceNav)}
+      </nav>
+
+      <QuotaCard {...usage} health={health} currentPlan={plan}
+        onUpgrade={isAdmin ? undefined : () => handleSelect('billing')} />
+
+      <div className="flex items-center gap-2 border-t border-slate-200 px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{isAdmin ? 'Quản trị viên' : 'Tài khoản shop'}</p>
+          <p title={email} className="truncate text-sm font-medium text-slate-800">{email}</p>
+        </div>
+        <button type="button" onClick={onSignOut} aria-label="Đăng xuất" title="Đăng xuất"
+          className="rounded-lg p-2 text-slate-600 hover:bg-red-50 hover:text-red-700">
+          <LogOut className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {/* Desktop fixed sidebar */}
+      <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile slide-over drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true">
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
+            onClick={onCloseMobile}
+          />
+          <aside className="fixed inset-y-0 left-0 w-72 max-w-[85vw] shadow-xl">
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+    </>
+  );
+}
+
+interface TopbarProps {
+  title: string;
+  subtitle: string;
+  loading: boolean;
+  onOpenMobileMenu: () => void;
+  onGoIngest: () => void;
+}
+
+export function Topbar({
+  title,
+  subtitle,
+  loading,
+  onOpenMobileMenu,
+  onGoIngest,
+}: TopbarProps) {
+  return (
+    <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={onOpenMobileMenu}
+            aria-label="Mở menu điều hướng"
+            className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-bold tracking-tight text-slate-900 sm:text-lg">
+              {title}
+            </h1>
+            <p className="truncate text-xs text-slate-500">{subtitle}</p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={loading}
+          onClick={onGoIngest}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-900 disabled:opacity-60 sm:text-sm"
+        >
+          <UploadCloud className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Nạp dữ liệu mới</span>
+        </button>
+      </div>
+    </header>
+  );
+}

@@ -1,0 +1,869 @@
+import type {
+  AdminAuditEntry,
+  AdminOverviewResponse,
+  AdminSystemSettings,
+  OrderDecision,
+  AdminUpdateUserInput,
+  AdminUserItem,
+  AlertConfigInput,
+  AlertConfigResponse,
+  AlertTestResponse,
+  AnalysisResult,
+  AnalyzePayload,
+  BillingOrderItem,
+  BillingOverviewResponse,
+  BillingSettingsInput,
+  HealthResponse,
+  ListingRewriteRequest,
+  ListingRewriteResponse,
+  PlanId,
+  PromoCodeCreateInput,
+  PromoCodeItem,
+  PromoPreviewResponse,
+  RedeemCodeResponse,
+  SessionSummaryItem,
+  StreamProgressState,
+  SystemAnnouncementResponse,
+  UserRole,
+  VisionAnalyzeResponse,
+} from './types';
+
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
+
+export interface Shop {
+  id: string;
+  email: string;
+  role?: UserRole;
+  plan?: PlanId;
+  plan_expires_at?: number;
+}
+
+export interface LoginSession {
+  access_token: string;
+  expires_at: number;
+  user: Shop;
+}
+
+const sessionKey = `reviewpulse.auth.v2:${API_BASE_URL}`;
+export const sessionExpired = 'reviewpulse:expired';
+export const quotaChanged = 'reviewpulse:quota-changed';
+export const adminStateChanged = 'reviewpulse:admin-updated';
+
+export interface Allowance {
+  limit: number;
+  used: number;
+  remaining: number;
+}
+
+export interface DailyQuota {
+  plan?: PlanId;
+  plan_expires_at?: number;
+  analysis: Allowance;
+  tools: Allowance;
+  resets_at: string;
+}
+
+export function savedSession(): LoginSession | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(sessionKey) || 'null');
+    return saved?.access_token && saved.expires_at * 1000 > Date.now() ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+let current = savedSession();
+
+export function updateSession(session: LoginSession | null) {
+  current = session;
+  if (session) sessionStorage.setItem(sessionKey, JSON.stringify(session));
+  else sessionStorage.removeItem(sessionKey);
+}
+
+async function apiFetch(path: string, options?: RequestInit): Promise<Response> {
+  const token = current?.access_token;
+  const headers = new Headers(options?.headers);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const response = await fetch(`${API_BASE_URL}/api${path}`, {
+    ...options, headers, cache: 'no-store', redirect: 'error',
+  });
+  if (response.status === 401 && token && token === current?.access_token) {
+    updateSession(null);
+    window.dispatchEvent(new Event(sessionExpired));
+  }
+  return response;
+}
+
+export async function fetchQuota(signal: AbortSignal): Promise<DailyQuota> {
+  const response = await apiFetch('/quota', { signal });
+  if (!response.ok) throw new Error('Không tải được số lượt AI.');
+  return response.json();
+}
+
+// A stream may reserve its turn after headers arrive. Refresh only once it settles.
+function withQuotaRefresh<Args extends unknown[], T>(request: (...args: Args) => Promise<T>) {
+  return (...args: Args) => {
+    const token = current?.access_token;
+    return request(...args).finally(() => {
+      if (token && token === current?.access_token) window.dispatchEvent(new Event(quotaChanged));
+    });
+  };
+}
+
+export interface AuthProviders {
+  google_enabled: boolean;
+  google_client_id: string;
+  smtp_configured: boolean;
+  require_signup_otp: boolean;
+  email_delivery_enabled: boolean;
+  email_signup_enabled: boolean;
+  signup_by_invitation: boolean;
+  registration_open?: boolean;
+}
+
+export interface SendOtpResult {
+  sent: boolean;
+  expires_in: number;
+  message: string;
+}
+
+export interface ExtensionPairCode {
+  code: string;
+  expires_in: number;
+}
+
+export async function fetchAuthProviders(): Promise<AuthProviders> {
+  const response = await apiFetch('/auth/providers');
+  if (!response.ok) {
+    throw new Error('Không thể tải cấu hình đăng nhập từ máy chủ.');
+  }
+  return response.json() as Promise<AuthProviders>;
+}
+
+export async function authenticate(
+  mode: 'login' | 'register',
+  email: string,
+  password: string,
+  otpCode = '',
+) {
+  const payload =
+    mode === 'register'
+      ? { email: email.trim(), password, otp_code: otpCode.trim() }
+      : { email: email.trim(), password };
+  const response = await apiFetch(`/auth/${mode}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể xác thực tài khoản.');
+  }
+  return response.json() as Promise<LoginSession>;
+}
+
+export async function authenticateWithGoogle(credential: string): Promise<LoginSession> {
+  const response = await apiFetch('/auth/google', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ credential }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(
+      typeof body.detail === 'string' ? body.detail : 'Không thể đăng nhập bằng Google.',
+    );
+  }
+  return response.json() as Promise<LoginSession>;
+}
+
+export async function sendEmailOtp(
+  email: string,
+  purpose: 'register' | 'reset',
+): Promise<SendOtpResult> {
+  const response = await apiFetch('/auth/send-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email.trim(), purpose }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(
+      typeof body.detail === 'string' ? body.detail : 'Không thể gửi mã xác thực OTP.',
+    );
+  }
+  return response.json() as Promise<SendOtpResult>;
+}
+
+export async function resetPasswordWithOtp(
+  email: string,
+  otpCode: string,
+  newPassword: string,
+): Promise<LoginSession> {
+  const response = await apiFetch('/auth/reset-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: email.trim(),
+      otp_code: otpCode.trim(),
+      new_password: newPassword,
+    }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(
+      typeof body.detail === 'string' ? body.detail : 'Không thể đặt lại mật khẩu.',
+    );
+  }
+  return response.json() as Promise<LoginSession>;
+}
+
+export async function createExtensionPairCode(): Promise<ExtensionPairCode> {
+  const response = await apiFetch('/auth/extension-code', { method: 'POST' });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(
+      typeof body.detail === 'string' ? body.detail : 'Không thể tạo mã kết nối Extension.',
+    );
+  }
+  return response.json() as Promise<ExtensionPairCode>;
+}
+
+export async function verifySession(): Promise<Shop> {
+  const response = await apiFetch('/auth/me');
+  if (!response.ok) throw new Error('Không thể xác thực phiên đăng nhập.');
+  return response.json() as Promise<Shop>;
+}
+
+export async function logout() {
+  const response = await apiFetch('/auth/logout', { method: 'POST' });
+  if (!response.ok && response.status !== 401) throw new Error('Không thể kết thúc phiên trên máy chủ.');
+}
+
+function buildFormData(payload: AnalyzePayload): FormData {
+  const form = new FormData();
+  if (payload.kind === 'file') {
+    form.append('file', payload.file);
+  } else {
+    form.append('raw_text', payload.rawText);
+  }
+  return form;
+}
+
+export async function fetchHealth(): Promise<HealthResponse> {
+  const res = await apiFetch('/health');
+  if (!res.ok) {
+    throw new Error('Không thể kết nối tới máy chủ phân tích backend.');
+  }
+  return res.json() as Promise<HealthResponse>;
+}
+
+export async function fetchSessionResult(sessionId: string): Promise<AnalysisResult> {
+  const res = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}`);
+  if (!res.ok) {
+    let message = 'Không tìm thấy phiên phân tích này (có thể server vừa khởi động lại).';
+    try {
+      const errJson = (await res.json()) as { detail?: string };
+      if (errJson.detail) {
+        message = errJson.detail;
+      }
+    } catch {
+      // Keep friendly Vietnamese fallback message
+    }
+    throw new Error(message);
+  }
+  return res.json() as Promise<AnalysisResult>;
+}
+
+export const runAnalysisStream = withQuotaRefresh(async (
+  payload: AnalyzePayload,
+  onProgress: (state: StreamProgressState) => void,
+): Promise<AnalysisResult> => {
+  const res = await apiFetch('/analyze/stream', {
+    method: 'POST',
+    body: buildFormData(payload),
+  });
+
+  if (!res.ok) {
+    let message = 'Yêu cầu phân tích thất bại. Vui lòng thử lại.';
+    try {
+      const errJson = (await res.json()) as { detail?: string };
+      if (errJson.detail) {
+        message = errJson.detail;
+      }
+    } catch {
+      // Keep friendly Vietnamese fallback message
+    }
+    throw new Error(message);
+  }
+
+  if (!res.body) {
+    throw new Error('Trình duyệt không hỗ trợ luồng tiến độ trực tiếp.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finalResult: AnalysisResult | null = null;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const evt = JSON.parse(line) as {
+        type: 'progress' | 'result' | 'error';
+        step?: string;
+        progress?: number;
+        message?: string;
+        batch_index?: number;
+        batch_total?: number;
+        data?: AnalysisResult;
+      };
+
+      if (evt.type === 'error') {
+        throw new Error(evt.message ?? 'Có lỗi xảy ra trong quá trình phân tích.');
+      }
+
+      if (evt.type === 'progress') {
+        onProgress({
+          step: evt.step ?? 'processing',
+          progress: evt.progress ?? 10,
+          message: evt.message ?? 'Đang xử lý dữ liệu...',
+          batchIndex: evt.batch_index,
+          batchTotal: evt.batch_total,
+        });
+      }
+
+      if (evt.type === 'result' && evt.data) {
+        onProgress({
+          step: 'done',
+          progress: 100,
+          message: evt.message ?? 'Hoàn tất phân tích!',
+        });
+        finalResult = evt.data;
+      }
+    }
+  }
+
+  if (buffer.trim()) {
+    const lastEvt = JSON.parse(buffer.trim()) as {
+      type: string;
+      message?: string;
+      data?: AnalysisResult;
+    };
+    if (lastEvt.type === 'result' && lastEvt.data) {
+      finalResult = lastEvt.data;
+    } else if (lastEvt.type === 'error') {
+      throw new Error(lastEvt.message ?? 'Có lỗi xảy ra khi phân tích.');
+    }
+  }
+
+  if (!finalResult) {
+    throw new Error('Không nhận được kết quả phân tích từ máy chủ.');
+  }
+
+  return finalResult;
+});
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  const raw = String(value ?? '');
+  // Spreadsheet programs can evaluate formulas even when a cell is quoted.
+  const str = /^[\s\u0000-\u001f]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(raw) ? "'" + raw : raw;
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function downloadCsvReport(result: AnalysisResult): void {
+  const header = [
+    'Mã review',
+    'Số sao',
+    'Ngày',
+    'Phân loại hàng',
+    'Cảm xúc',
+    'Nhóm vấn đề / khen',
+    'Trích dẫn nổi bật',
+    'Nguyên văn bình luận',
+  ];
+  const sentimentLabel: Record<string, string> = {
+    positive: 'Tích cực',
+    neutral: 'Trung tính',
+    negative: 'Tiêu cực',
+  };
+
+  const rows = result.reviews.map((r) => [
+    r.review_id,
+    r.rating ?? '',
+    r.created_at,
+    r.variant,
+    sentimentLabel[r.sentiment] ?? r.sentiment,
+    r.categories.join('; '),
+    r.key_quote,
+    r.comment,
+  ]);
+
+  const csvBody = [header, ...rows]
+    .map((line) => line.map(escapeCsvCell).join(','))
+    .join('\r\n');
+
+  // UTF-8 BOM ensures Vietnamese characters display cleanly in Microsoft Excel on Windows
+  const blob = new Blob([`\uFEFF${csvBody}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'reviewpulse-vn-bao-cao.csv';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function downloadMarkdownReport(result: AnalysisResult): void {
+  const lines: string[] = [
+    '# Báo Cáo Phân Tích ReviewPulse VN',
+    '',
+    `- **Công nghệ phân tích:** ${result.mode === 'gemini_live' ? 'Gemini' : 'Phân tích cơ bản'}`,
+    `- **Tổng review nạp vào:** ${result.kpis.total_reviews}`,
+    `- **Review hợp lệ sau lọc:** ${result.kpis.valid_reviews}`,
+    `- **Review rác đã lọc:** ${result.kpis.spam_filtered_count} (${result.kpis.spam_filtered_pct}%)`,
+    `- **Đánh giá tiêu cực:** ${result.kpis.negative_count} (${result.kpis.negative_pct}%)`,
+    `- **Lỗi nghiêm trọng nhất:** ${result.kpis.top_pain_point} (${result.kpis.top_pain_point_count} lượt - ${result.kpis.top_pain_point_pct}%)`,
+    '',
+    '## 1. Thống kê nhóm vấn đề khách phàn nàn (Python tự đếm)',
+    '',
+    '| Nhóm vấn đề | Số lượt | Tỷ lệ trên review hợp lệ |',
+    '| --- | ---: | ---: |',
+    ...result.pain_points.map(
+      (p) => `| ${p.category} | ${p.count} | ${p.percentage}% |`,
+    ),
+    '',
+    '## 2. Điểm yếu chính của sản phẩm / đối thủ',
+    '',
+    ...result.action_report.top_weaknesses_summary.map((s) => `- ${s}`),
+    '',
+    '## 3. Lý do khách khen / quyết định mua',
+    '',
+    ...result.action_report.top_strengths_summary.map((s) => `- ${s}`),
+    '',
+    '## 4. Đề xuất hành động & Sửa mô tả chốt đơn',
+    '',
+  ];
+
+  result.action_report.recommendations.forEach((rec, idx) => {
+    lines.push(`### ${idx + 1}. [${rec.priority}] ${rec.title} (${rec.area})`);
+    lines.push(`- **Việc cần làm:** ${rec.concrete_action}`);
+    lines.push(`- **Gợi ý câu chữ mô tả / CSKH:** "${rec.copywriting_fix}"`);
+    lines.push('');
+  });
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'reviewpulse-vn-bao-cao.md';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export async function fetchSessionsList(): Promise<SessionSummaryItem[]> {
+  const res = await apiFetch('/sessions');
+  if (!res.ok) {
+    throw new Error('Không thể tải lịch sử của shop.');
+  }
+  return res.json() as Promise<SessionSummaryItem[]>;
+}
+
+export async function deleteSessionApi(sessionId: string): Promise<void> {
+  const res = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new Error('Không thể xóa phiên phân tích khỏi cơ sở dữ liệu.');
+  }
+}
+
+export const requestListingRewrite = withQuotaRefresh(async (
+  payload: ListingRewriteRequest,
+): Promise<ListingRewriteResponse> => {
+  const res = await apiFetch('/listing/rewrite', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let message = 'Không thể chấm điểm và viết lại mô tả sản phẩm.';
+    try {
+      const errJson = (await res.json()) as { detail?: string };
+      if (errJson.detail) message = errJson.detail;
+    } catch {
+      // Keep fallback message
+    }
+    throw new Error(message);
+  }
+  return res.json() as Promise<ListingRewriteResponse>;
+});
+
+export const analyzeVisionImages = withQuotaRefresh(async (
+  formData: FormData,
+): Promise<VisionAnalyzeResponse> => {
+  const res = await apiFetch('/vision/analyze', {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) {
+    let message = 'Không thể phân tích ảnh review. Vui lòng kiểm tra định dạng ảnh.';
+    try {
+      const errJson = (await res.json()) as { detail?: string };
+      if (errJson.detail) message = errJson.detail;
+    } catch {
+      // Keep fallback message
+    }
+    throw new Error(message);
+  }
+  return res.json() as Promise<VisionAnalyzeResponse>;
+});
+
+export async function fetchAlertConfig(): Promise<AlertConfigResponse> {
+  const res = await apiFetch('/alerts/config');
+  if (!res.ok) {
+    throw new Error('Không thể tải cấu hình cảnh báo của shop.');
+  }
+  return res.json() as Promise<AlertConfigResponse>;
+}
+
+export async function resetAlertConfig(): Promise<AlertConfigResponse> {
+  const res = await apiFetch('/alerts/config', { method: 'DELETE' });
+  if (!res.ok) throw new Error('Không thể xóa cấu hình cảnh báo.');
+  return res.json() as Promise<AlertConfigResponse>;
+}
+
+export async function saveAlertConfig(
+  payload: AlertConfigInput,
+): Promise<AlertConfigResponse> {
+  const res = await apiFetch('/alerts/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error('Không thể lưu cấu hình cảnh báo.');
+  }
+  return res.json() as Promise<AlertConfigResponse>;
+}
+
+export async function triggerTestAlert(
+  sessionId: string,
+  dryRun: boolean,
+): Promise<AlertTestResponse> {
+  const res = await apiFetch('/alerts/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, dry_run: dryRun }),
+  });
+  if (!res.ok) {
+    let message = 'Không thể chạy thử cảnh báo Bot.';
+    try {
+      const errJson = (await res.json()) as { detail?: string };
+      if (errJson.detail) message = errJson.detail;
+    } catch {
+      // Keep fallback message
+    }
+    throw new Error(message);
+  }
+  return res.json() as Promise<AlertTestResponse>;
+}
+
+// --- Billing & Subscription Plans ---
+
+export async function fetchSystemAnnouncement(): Promise<SystemAnnouncementResponse> {
+  const res = await apiFetch('/system/announcement');
+  if (!res.ok) return { enabled: false, tone: 'info', title: '', message: '' };
+  return res.json() as Promise<SystemAnnouncementResponse>;
+}
+
+export async function fetchBillingOverview(): Promise<BillingOverviewResponse> {
+  const res = await apiFetch('/billing/overview');
+  if (!res.ok) throw new Error('Không thể tải thông tin gói cước.');
+  return res.json() as Promise<BillingOverviewResponse>;
+}
+
+export async function createUpgradeOrder(
+  targetPlan: 'pro' | 'business',
+  months: number,
+  expectedAmount: number,
+  promoCode = '',
+): Promise<BillingOrderItem> {
+  const res = await apiFetch('/billing/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target_plan: targetPlan,
+      months,
+      expected_amount_vnd: expectedAmount,
+      promo_code: promoCode.trim().toUpperCase(),
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể tạo đơn nâng cấp.');
+  }
+  return res.json() as Promise<BillingOrderItem>;
+}
+
+export async function previewPromoCode(code: string): Promise<PromoPreviewResponse> {
+  const res = await apiFetch('/billing/preview-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: code.trim().toUpperCase() }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Mã ưu đãi không hợp lệ.');
+  }
+  return res.json() as Promise<PromoPreviewResponse>;
+}
+
+export async function redeemGiftCode(code: string): Promise<RedeemCodeResponse> {
+  const res = await apiFetch('/billing/redeem-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: code.trim().toUpperCase() }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể kích hoạt mã ưu đãi.');
+  }
+  window.dispatchEvent(new Event(quotaChanged));
+  return res.json() as Promise<RedeemCodeResponse>;
+}
+
+// --- Admin Portal APIs ---
+
+export async function fetchAdminAudit(): Promise<AdminAuditEntry[]> {
+  const res = await apiFetch('/admin/audit');
+  if (!res.ok) throw new Error('Không thể tải nhật ký quản trị.');
+  return res.json();
+}
+
+export async function fetchAdminOverview(): Promise<AdminOverviewResponse> {
+  const res = await apiFetch('/admin/overview');
+  if (!res.ok) throw new Error('Không có quyền truy cập hoặc không tải được tổng quan Admin.');
+  return res.json() as Promise<AdminOverviewResponse>;
+}
+
+export async function fetchAdminUsers(
+  search = '',
+  planFilter: '' | 'free' | 'pro' | 'business' | 'locked' = '',
+  sortBy: 'newest' | 'usage' | 'reports' = 'newest',
+): Promise<AdminUserItem[]> {
+  const params = new URLSearchParams();
+  if (search.trim()) params.set('search', search.trim());
+  if (planFilter) params.set('plan_filter', planFilter);
+  if (sortBy !== 'newest') params.set('sort_by', sortBy);
+  const qs = params.toString();
+  const res = await apiFetch(`/admin/users${qs ? `?${qs}` : ''}`);
+  if (!res.ok) throw new Error('Không thể tải danh sách người dùng.');
+  return res.json() as Promise<AdminUserItem[]>;
+}
+
+export async function adminUpdateUser(
+  userId: string,
+  payload: AdminUpdateUserInput,
+): Promise<void> {
+  const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể cập nhật người dùng.');
+  }
+  window.dispatchEvent(new Event(quotaChanged));
+  window.dispatchEvent(new Event(adminStateChanged));
+}
+
+export async function fetchAdminOrders(status = ''): Promise<BillingOrderItem[]> {
+  const q = status ? `?status=${encodeURIComponent(status)}` : '';
+  const res = await apiFetch(`/admin/orders${q}`);
+  if (!res.ok) throw new Error('Không thể tải danh sách đơn thanh toán.');
+  return res.json() as Promise<BillingOrderItem[]>;
+}
+
+export async function adminProcessOrder(
+  orderCode: string,
+  decision: OrderDecision,
+): Promise<BillingOrderItem> {
+  const res = await apiFetch(`/admin/orders/${encodeURIComponent(orderCode)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(decision),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể xử lý đơn thanh toán.');
+  }
+  window.dispatchEvent(new Event(quotaChanged));
+  window.dispatchEvent(new Event(adminStateChanged));
+  return res.json() as Promise<BillingOrderItem>;
+}
+
+export async function adminSaveBillingSettings(
+  payload: BillingSettingsInput,
+): Promise<BillingSettingsInput> {
+  const res = await apiFetch('/admin/billing-settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Kiểm tra thông tin ngân hàng và bảng giá.');
+  }
+  window.dispatchEvent(new Event(adminStateChanged));
+  return res.json() as Promise<BillingSettingsInput>;
+}
+
+export async function fetchAdminPromos(): Promise<PromoCodeItem[]> {
+  const res = await apiFetch('/admin/promos');
+  if (!res.ok) throw new Error('Không thể tải danh sách mã ưu đãi.');
+  return res.json() as Promise<PromoCodeItem[]>;
+}
+
+export async function adminCreatePromo(payload: PromoCodeCreateInput): Promise<PromoCodeItem> {
+  const res = await apiFetch('/admin/promos', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể tạo mã ưu đãi.');
+  }
+  window.dispatchEvent(new Event(adminStateChanged));
+  return res.json() as Promise<PromoCodeItem>;
+}
+
+export async function adminTogglePromo(code: string, isActive: boolean): Promise<PromoCodeItem> {
+  const res = await apiFetch(`/admin/promos/${encodeURIComponent(code)}/toggle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ is_active: isActive }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể cập nhật trạng thái mã.');
+  }
+  window.dispatchEvent(new Event(adminStateChanged));
+  return res.json() as Promise<PromoCodeItem>;
+}
+
+export async function fetchAdminSystemSettings(): Promise<AdminSystemSettings> {
+  const res = await apiFetch('/admin/system-settings');
+  if (!res.ok) throw new Error('Không thể tải cấu hình vận hành hệ thống.');
+  return res.json() as Promise<AdminSystemSettings>;
+}
+
+export async function adminSaveSystemSettings(
+  payload: AdminSystemSettings,
+): Promise<AdminSystemSettings> {
+  const res = await apiFetch('/admin/system-settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể lưu cấu hình vận hành.');
+  }
+  window.dispatchEvent(new Event(quotaChanged));
+  window.dispatchEvent(new Event(adminStateChanged));
+  return res.json() as Promise<AdminSystemSettings>;
+}
+
+function triggerCsvDownload(filename: string, header: string[], rows: Array<Array<string | number | null | undefined>>) {
+  const csvBody = [header, ...rows]
+    .map((line) => line.map(escapeCsvCell).join(','))
+    .join('\r\n');
+  const blob = new Blob([`\uFEFF${csvBody}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function downloadAdminUsersCsv(users: AdminUserItem[]): void {
+  const header = [
+    'Email shop',
+    'Vai trò',
+    'Gói hiện tại',
+    'Trạng thái',
+    'Hết hạn gói (Unix)',
+    'Số báo cáo đã lưu',
+    'Lượt phân tích hôm nay',
+    'Lượt công cụ hôm nay',
+    'Báo cáo gần nhất',
+    'Ngày tạo tài khoản',
+    'Ghi chú CSKH',
+  ];
+  const rows = users.map((u) => [
+    u.email,
+    u.role,
+    u.plan.toUpperCase(),
+    u.is_active ? 'Đang hoạt động' : 'Đã khóa',
+    u.plan_expires_at > 0 ? new Date(u.plan_expires_at * 1000).toISOString() : '',
+    u.report_count,
+    u.analysis_used_today,
+    u.tools_used_today,
+    u.last_report_at,
+    u.created_at,
+    u.admin_note,
+  ]);
+  triggerCsvDownload('reviewpulse-danh-sach-shop.csv', header, rows);
+}
+
+export function downloadAdminOrdersCsv(orders: BillingOrderItem[]): void {
+  const header = [
+    'Mã đơn',
+    'Email shop',
+    'Gói nâng cấp',
+    'Số tháng',
+    'Số tiền (VNĐ)',
+    'Mã ưu đãi',
+    'Giảm giá (VNĐ)',
+    'Trạng thái',
+    'Mã GD ngân hàng',
+    'Ngày tạo',
+    'Ngày đối soát',
+    'Ghi chú',
+  ];
+  const rows = orders.map((o) => [
+    o.order_code,
+    o.user_email,
+    o.target_plan.toUpperCase(),
+    o.months,
+    o.amount_vnd,
+    o.promo_code ?? '',
+    o.discount_vnd ?? 0,
+    o.status,
+    o.transaction_ref ?? '',
+    o.created_at,
+    o.processed_at,
+    o.note,
+  ]);
+  triggerCsvDownload('reviewpulse-sao-ke-don-hang.csv', header, rows);
+}

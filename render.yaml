@@ -1,0 +1,29 @@
+# Build from the repository root (.dockerignore ships only backend/app and backend/requirements.txt).
+services:
+  - type: web
+    name: reviewpulse-vn-api
+    runtime: docker
+    plan: free
+    region: singapore
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: APP_ENV
+        value: production
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_DAILY_CALL_LIMIT
+        value: "1500"
+      # After signing in once as the owner, query `SELECT id FROM reviewpulse.users WHERE email = '...'` in Neon
+      # and set ADMIN_USER_ID in Render Environment to unlock the Owner Admin Console.
+      # Configure GOOGLE_CLIENT_ID (Google OAuth) and RESEND_API_KEY + SMTP_FROM (or SMTP_USER / SMTP_PASSWORD)
+      # in Render Environment for verified signups & password recovery.
+      # Add GEMINI_API_KEY only after verifying spending limits (see DEPLOY.md).

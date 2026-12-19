@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Áo Polo Nam &amp; Áo Quạt Điều Hòa - Gian Hàng Đối Thủ Mẫu</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Fira+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --border: #dbeafe;
+        --primary: #1e40af;
+        --heading: #1e3a8a;
+        --text: #0f172a;
+        --muted: #475569;
+        --danger: #dc2626;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: 'Fira Sans', system-ui, sans-serif;
+        line-height: 1.5;
+      }
+      .container {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 24px 16px 48px;
+      }
+      .notice {
+        background: #eff6ff;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 16px;
+        font-size: 13px;
+        color: var(--heading);
+        margin-bottom: 16px;
+      }
+      .product-card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 20px;
+        align-items: center;
+        margin-bottom: 20px;
+      }
+      .product-thumb {
+        width: 112px;
+        height: 112px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #1e3a8a, #3b82f6);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #fff;
+        flex-shrink: 0;
+      }
+      .product-info h1 {
+        margin: 0 0 6px;
+        font-size: 21px;
+        color: var(--heading);
+      }
+      .price {
+        font-family: 'Fira Code', monospace;
+        font-size: 19px;
+        font-weight: 700;
+        color: var(--danger);
+        margin: 0 0 6px;
+      }
+      .meta { font-size: 13px; color: var(--muted); margin: 0; }
+      .reviews-shell {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+      }
+      .reviews-head {
+        border-bottom: 1px solid #e2e8f0;
+        padding-bottom: 12px;
+        margin-bottom: 14px;
+      }
+      .reviews-head h2 { margin: 0 0 10px; font-size: 18px; color: var(--heading); }
+      .filter-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .filter-bar button {
+        border: 1px solid var(--border);
+        background: #fff;
+        color: var(--text);
+        padding: 6px 12px;
+        border-radius: 6px;
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .filter-bar button.active {
+        border-color: var(--primary);
+        background: #eff6ff;
+        color: var(--primary);
+        font-weight: 600;
+      }
+      .review-item {
+        border-bottom: 1px solid #e2e8f0;
+        padding: 14px 0;
+      }
+      .review-item:last-child { border-bottom: none; }
+      .review-top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 4px;
+      }
+      .author { font-weight: 600; font-size: 13px; }
+      .stars { display: inline-flex; gap: 2px; vertical-align: middle; }
+      .review-meta { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+      .review-comment { margin: 0; font-size: 14px; color: var(--text); }
+      .seller-reply {
+        margin-top: 8px;
+        padding: 8px 12px;
+        background: #f1f5f9;
+        border-left: 3px solid #94a3b8;
+        border-radius: 4px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .pager-wrap {
+        margin-top: 16px;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 8px;
+      }
+      .pager {
+        display: inline-flex;
+        gap: 6px;
+      }
+      .pager button {
+        border: 1px solid var(--border);
+        background: #fff;
+        color: var(--heading);
+        min-width: 34px;
+        height: 34px;
+        padding: 0 10px;
+        border-radius: 7px;
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .pager button.active {
+        background: var(--primary);
+        border-color: var(--primary);
+        color: #fff;
+      }
+      .back-link {
+        display: inline-block;
+        margin-top: 16px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--primary);
+        text-decoration: none;
+      }
+      .back-link:hover { text-decoration: underline; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <div class="notice">
+        <strong>Trang mô phỏng kiểu Shopee (24 review, 6 review/trang, 4 trang + lọc sao):</strong>
+        Thử bật <strong>Thanh Hút Tự Động góc màn hình</strong> rồi bấm lần lượt <em>1 Sao</em>, <em>2 Sao</em>, <em>3 Sao</em>, <em>5 Sao</em> — hoặc nhấn <strong>Tự lật &amp; Phân tích (5 trang)</strong> để gom tự động toàn bộ!
+      </div>
+
+      <section class="product-card">
+        <div class="product-thumb" aria-hidden="true">
+          <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23Z" />
+          </svg>
+        </div>
+        <div class="product-info">
+          <h1 id="product-title">Áo Polo Nam Cá Sấu Cotton 4 Chiều - Gian Hàng Đối Thủ Mẫu</h1>
+          <p class="price">249.000đ</p>
+          <p class="meta">Có 24 đánh giá mô phỏng (kèm 1 review dài mở đầu bằng &ldquo;nhận xu&rdquo; có nhận xét thật để kiểm chứng bộ lọc thông minh).</p>
+        </div>
+      </section>
+
+      <section class="reviews-shell product-ratings">
+        <div class="reviews-head">
+          <h2>Đánh giá sản phẩm</h2>
+          <div class="filter-bar" id="star-filter-bar" role="tablist"></div>
+        </div>
+        <div id="reviews-list"></div>
+        <div class="pager-wrap">
+          <div class="pager" id="pager-bar" aria-label="Phân trang đánh giá"></div>
+        </div>
+      </section>
+
+      <a class="back-link" href="/">Quay về Dashboard ReviewPulse VN</a>
+    </div>
+
+    <script>
+      const ALL_REVIEWS = [
+        { author: 'tuananh191193', rating: 5, date: '2026-12-01', variant: 'Polo Xanh - Size XL', comment: 'Hình ảnh mang tính chất nhận xu. Sản phẩm có chất lượng tốt, đúng như mô tả, vải thoáng mát mặc đi làm suốt cả ngày rất thoải mái, đóng gói chắc chắn giao nhanh.', reply: 'Cảm ơn bạn đã tin tưởng shop ạ.' },
+        { author: 'nhuquynh.k', rating: 5, date: '2026-12-02', variant: 'Polo Kem - Size S', comment: 'Áo đẹp xuất sắc, vải dày dặn mát rượi, đứng form lắm luôn, mặc đi làm hay đi chơi đều hợp, sẽ ủng hộ tiếp.', reply: '' },
+        { author: 'anhkhoa_95', rating: 5, date: '2026-12-02', variant: 'Polo Đen - Size L', comment: 'Giao hàng siêu tốc, sáng đặt chiều nhận luôn. Đóng gói có hộp giấy cứng cáp thơm tho, 10 điểm không có nhưng.', reply: '' },
+        { author: 'phuongthao88', rating: 5, date: '2026-12-03', variant: 'Polo Đen - Size M', comment: 'Hình ảnh mang tính chất nhận xu thôi ạ, sản phẩm chưa mở ra xem.', reply: '' },
+        { author: 'haiyen_q9', rating: 5, date: '2026-12-03', variant: 'Polo Kem - Size M', comment: 'Shop tư vấn siêu nhiệt tình, mình bị nhầm size nhắn cái shop hỗ trợ đổi liền trong ngày không mất phí.', reply: '' },
+        { author: 'thienan_05', rating: 5, date: '2026-12-04', variant: 'Polo Trắng - Size M', comment: 'Áo đẹp không chê vào đâu được, đóng gói cẩn thận trong túi zip xịn xò, tặng kèm thiệp cảm ơn rất chỉn chu.', reply: '' },
+
+        { author: 'minhanh_99', rating: 1, date: '2026-12-04', variant: 'Polo Đen - Size L', comment: 'Áo form nhỏ hơn bảng size nhiều lắm, mình 55kg cao 1m65 lấy size L mà vẫn chật vai và ngắn tay, không mặc được.', reply: 'Shop sẽ cập nhật lại bảng size rõ hơn ạ.' },
+        { author: 'hoangnam.hn', rating: 1, date: '2026-12-05', variant: 'Polo Xám - Size M', comment: 'Shop gói hàng quá ẩu, bọc đúng 1 lớp túi nilon mỏng dính không có chống sốc, nhận hàng rách túi áo bị bám bẩn.', reply: '' },
+        { author: 'linhchi_vt', rating: 1, date: '2026-12-05', variant: 'Polo Xanh Rêu - Size M', comment: 'Nhắn tin hỏi đổi size vì mặc bị chật mà shop chỉ xem không rep suốt 2 ngày, thái độ CSKH cực kỳ tệ.', reply: '' },
+        { author: 'ducmanh_sg', rating: 1, date: '2026-12-06', variant: 'Polo Đen - Size XL', comment: 'Đặt 2 cái màu đen với trắng mà shop giao thiếu mất 1 cái trắng, gọi hotline không nghe máy, rất bực mình.', reply: '' },
+        { author: 'huy_nguyen02', rating: 1, date: '2026-12-06', variant: 'Polo Xám - Size L', comment: 'Shop ngâm đơn tận 4 ngày mới chịu bàn giao cho bên vận chuyển, giao hàng chậm làm lỡ mất chuyến du lịch của mình.', reply: '' },
+        { author: 'giahan_vt', rating: 1, date: '2026-12-07', variant: 'Polo Đen - Size S', comment: 'Đặt màu đen tuyền mà shop giao nhầm thành màu xanh đen, nhắn hỏi đổi thì rep cộc lốc kêu hết hàng không giải quyết.', reply: '' },
+
+        { author: 'tuan_tran04', rating: 2, date: '2026-12-07', variant: 'Polo Trắng - Size XL', comment: 'Chất vải mỏng tang mặc lên bị nóng bí, không mát như shop quảng cáo cotton 100%, sờ có cảm giác pha nilon nhiều.', reply: '' },
+        { author: 'khanh_le21', rating: 2, date: '2026-12-08', variant: 'Polo Be - Size L', comment: 'Màu ngoài đời xỉn và tối hơn ảnh mẫu nhiều, ảnh chụp sáng rực nhìn sang chứ nhận về không giống mô tả.', reply: '' },
+        { author: 'ngocbich_hp', rating: 2, date: '2026-12-08', variant: 'Polo Hồng - Size M', comment: 'Giặt lần đầu bằng nước lạnh mà đã phai màu ra cả thau nước, áo trắng giặt chung bị lem hết rồi.', reply: '' },
+        { author: 'vanhung_tb', rating: 2, date: '2026-12-09', variant: 'Polo Xanh Than - Size L', comment: 'Mình cao 1m72 nặng 68kg shop tư vấn lấy size L về mặc chật ních ngực với bụng, bảng size sai bét.', reply: '' },
+        { author: 'dinhphuc_la', rating: 2, date: '2026-12-09', variant: 'Polo Rêu - Size XL', comment: 'Hộp đựng áo móp méo nát bét như bị đè bẹp, mua để tặng sinh nhật bạn mà xấu hổ không dám đưa.', reply: '' },
+        { author: 'hongnhung_bd', rating: 2, date: '2026-12-10', variant: 'Polo Nâu - Size M', comment: 'Giá gần 280k một cái mà chất vải thua cả áo chợ 120k, giá quá đắt so với chất lượng thực tế nhận được.', reply: '' },
+
+        { author: 'namkhanh_hn', rating: 2, date: '2026-12-10', variant: 'Polo Xám - Size XL', comment: 'Áo form bị cộc, giơ tay lên là hở bụng ngay, chiều dài áo ngắn hơn hẳn số đo shop đăng trên ảnh.', reply: '' },
+        { author: 'duykhanh_gl', rating: 2, date: '2026-12-11', variant: 'Polo Trắng - Size L', comment: 'Cúc áo lỏng lẻo vừa mặc thử 1 lần đã bung mất 2 cái, phải tự khâu lại rất mất công.', reply: '' },
+        { author: 'myduyen_ct', rating: 3, date: '2026-12-11', variant: 'Polo Trắng - Size M', comment: 'Áo tạm ổn trong tầm giá săn sale, tuy nhiên vải hơi mỏng nên mặc màu trắng phải mặc thêm áo lót bên trong.', reply: '' },
+        { author: 'thuha_na', rating: 3, date: '2026-12-12', variant: 'Polo Be - Size L', comment: 'Đường may tạm được, giao nhanh nhưng đóng gói chỉ bỏ mỗi túi bóng dễ rách nếu shipper không cẩn thận.', reply: '' },
+        { author: 'user_88412', rating: 5, date: '2026-12-12', variant: 'Polo Trắng - Size M', comment: 'ok', reply: '' },
+        { author: 'linhdan_03', rating: 5, date: '2026-12-13', variant: 'Polo Xanh Rêu - Size M', comment: 'Form ôm dáng đẹp lắm, giặt máy 2 lần rồi vẫn chưa thấy ra màu hay bai cổ, giá canh sale cực kỳ ổn áp.', reply: '' },
+      ];
+
+      const PER_PAGE = 6;
+      let activeStar = 'all';
+      let currentPage = 1;
+
+      function renderStars(count) {
+        let html = '';
+        for (let i = 1; i <= 5; i++) {
+          const filled = i <= count;
+          html += `<svg data-star-filled="${filled}" width="14" height="14" viewBox="0 0 24 24" fill="${filled ? '#f59e0b' : 'none'}" stroke="${filled ? '#f59e0b' : '#cbd5e1'}" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+        }
+        return `<span class="stars" aria-label="${count} sao">${html}</span>`;
+      }
+
+      function getFiltered() {
+        if (activeStar === 'all') return ALL_REVIEWS;
+        return ALL_REVIEWS.filter((r) => String(r.rating) === activeStar);
+      }
+
+      function render() {
+        const filters = [
+          { key: 'all', label: `Tất Cả (${ALL_REVIEWS.length})` },
+          { key: '5', label: `5 Sao (${ALL_REVIEWS.filter((r) => r.rating === 5).length})` },
+          { key: '3', label: `3 Sao (${ALL_REVIEWS.filter((r) => r.rating === 3).length})` },
+          { key: '2', label: `2 Sao (${ALL_REVIEWS.filter((r) => r.rating === 2).length})` },
+          { key: '1', label: `1 Sao (${ALL_REVIEWS.filter((r) => r.rating === 1).length})` },
+        ];
+
+        const bar = document.getElementById('star-filter-bar');
+        bar.innerHTML = filters
+          .map(
+            (f) => `<button type="button" data-star="${f.key}" class="${activeStar === f.key ? 'active' : ''}">${f.label}</button>`,
+          )
+          .join('');
+        bar.querySelectorAll('button').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            activeStar = btn.dataset.star;
+            currentPage = 1;
+            render();
+          });
+        });
+
+        const rows = getFiltered();
+        const totalPages = Math.max(1, Math.ceil(rows.length / PER_PAGE));
+        if (currentPage > totalPages) currentPage = totalPages;
+        const slice = rows.slice((currentPage - 1) * PER_PAGE, currentPage * PER_PAGE);
+
+        document.getElementById('reviews-list').innerHTML = slice
+          .map(
+            (r) => `
+          <article class="review-item" data-rp-review="true" data-rating="${r.rating}">
+            <div class="review-top">
+              <span class="author" data-rp-author="true">${r.author}</span>
+              ${renderStars(r.rating)}
+            </div>
+            <div class="review-meta">
+              <span data-rp-date="true">${r.date}</span> | Phân loại hàng: <span data-rp-variant="true">${r.variant}</span>
+            </div>
+            <p class="review-comment" data-rp-comment="true">${r.comment}</p>
+            ${r.reply ? `<div class="seller-reply" data-rp-seller-reply="true">Phản hồi của Người Bán: ${r.reply}</div>` : ''}
+          </article>
+        `,
+          )
+          .join('');
+
+        const pager = document.getElementById('pager-bar');
+        let pagerHtml = '';
+        for (let p = 1; p <= totalPages; p++) {
+          pagerHtml += `<button type="button" data-page="${p}" class="${currentPage === p ? 'active' : ''}">${p}</button>`;
+        }
+        pager.innerHTML = pagerHtml;
+        pager.querySelectorAll('button').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            currentPage = parseInt(btn.dataset.page, 10);
+            render();
+          });
+        });
+      }
+
+      render();
+    </script>
+  </body>
+</html>

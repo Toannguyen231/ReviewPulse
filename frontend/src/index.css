@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+:root {
+  --color-background: #f8fafc;
+  --color-card: #ffffff;
+  --color-border: #dbeafe;
+  --color-muted: #e9eef6;
+  --color-primary: #1e40af;
+  --color-secondary: #3b82f6;
+  --color-accent: #d97706;
+  --color-accent-hover: #b45309;
+  --color-destructive: #dc2626;
+  --color-heading: #1e3a8a;
+  --color-body: #0f172a;
+  --color-text-muted: #475569;
+  --color-positive: #15803d;
+  --color-neutral: #64748b;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-background);
+    color: var(--color-body);
+    font-family: 'Fira Sans', system-ui, -apple-system, sans-serif;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  a,
+  select,
+  input[type='file'] {
+    cursor: pointer;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+}
+
+.font-mono-num {
+  font-family: 'Fira Code', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

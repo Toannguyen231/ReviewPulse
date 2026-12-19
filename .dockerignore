@@ -1,0 +1,8 @@
+# Only ship the API. Exclude fixtures, databases, secrets and caches.
+**
+!backend/
+backend/*
+!backend/requirements.txt
+!backend/app/
+backend/app/*
+!backend/app/*.py

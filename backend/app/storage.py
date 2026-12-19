@@ -1,0 +1,1398 @@
+"""Shop-owned persistence. Only the authenticated API supplies user_id."""
+
+from __future__ import annotations
+
+import hmac
+import os
+import sqlite3
+import time
+import uuid
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+import psycopg
+from psycopg import sql
+from psycopg.rows import dict_row
+
+from .schemas import (
+    AdminOrderItem,
+    AdminProcessOrderInput,
+    AdminSystemSettings,
+    AdminUpdateUserInput,
+    AlertConfigInput,
+    AlertLogItem,
+    AnalysisResult,
+    BillingOrderItem,
+    BillingSettingsInput,
+    CreateBillingOrderInput,
+    PromoCodeCreateInput,
+    PromoCodeItem,
+    PromoPreviewResponse,
+    RedeemCodeResponse,
+    SystemAnnouncementResponse,
+)
+
+VIETNAM_TZ = timezone(timedelta(hours=7))
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+MAX_STORED_SESSIONS = 100
+POSTGRES_SCHEMA = "reviewpulse"
+
+
+def configured_admin_id() -> str:
+    """Only an explicitly selected, existing user ID can administer the service."""
+    return os.getenv("ADMIN_USER_ID", "").strip()
+
+
+def effective_user_plan(raw_plan: str, expires_at: int, now_ts: int | None = None) -> str:
+    plan = raw_plan if raw_plan in ("free", "pro", "business") else "free"
+    if plan == "free":
+        return "free"
+    now = int(time.time()) if now_ts is None else now_ts
+    if expires_at <= now:
+        return "free"
+    return plan
+
+
+def get_db_path() -> Path:
+    override = os.getenv("REVIEWPULSE_DB_PATH", "").strip()
+    path = Path(override) if override else BACKEND_DIR / "data" / "reviewpulse.db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Database:
+    """Both drivers use the same parameterized statements with different placeholders."""
+
+    def __init__(self, conn: sqlite3.Connection | psycopg.Connection):
+        self.conn = conn
+        self.postgres = isinstance(conn, psycopg.Connection)
+
+    def execute(self, statement: str, params: tuple = ()):
+        if self.postgres:
+            statement = statement.replace("?", "%s")
+        return self.conn.execute(statement, params)
+
+
+@contextmanager
+def _connect() -> Iterator[Database]:
+    url = os.getenv("DATABASE_URL", "").strip()
+    if url:
+        if not url.startswith(("postgresql://", "postgres://")):
+            raise RuntimeError("DATABASE_URL phải là URL PostgreSQL.")
+        # Compatible with transaction-pooling endpoints (Neon/Supabase).
+        with psycopg.connect(url, row_factory=dict_row, connect_timeout=10, prepare_threshold=None) as conn:
+            # Never create shop data in a schema exposed through Supabase's public Data API.
+            conn.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(POSTGRES_SCHEMA)))
+            yield Database(conn)
+    else:
+        with closing(sqlite3.connect(get_db_path(), timeout=10.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            with conn:
+                yield Database(conn)
+
+
+def init_db() -> None:
+    """Run once at startup. Preserve unowned v2.0 SQLite data outside the live tables."""
+    with _connect() as db:
+        if db.postgres:
+            db.execute("SELECT pg_advisory_xact_lock(748620934)")
+            db.conn.execute(
+                sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(POSTGRES_SCHEMA))
+            )
+            identity = "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY"
+        else:
+            db.execute("BEGIN IMMEDIATE")
+            for table in ("analysis_sessions", "alert_settings", "alert_logs"):
+                columns = db.execute(f"PRAGMA table_info({table})").fetchall()
+                if columns and "user_id" not in {col["name"] for col in columns}:
+                    db.execute(f"ALTER TABLE {table} RENAME TO legacy_{table}")
+            identity = "INTEGER PRIMARY KEY AUTOINCREMENT"
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user',
+                plan TEXT NOT NULL DEFAULT 'free',
+                plan_expires_at BIGINT NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1
+            )
+        """)
+        if db.postgres:
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user'")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'free'")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan_expires_at BIGINT NOT NULL DEFAULT 0")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active INTEGER NOT NULL DEFAULT 1")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_note TEXT NOT NULL DEFAULT ''")
+        else:
+            existing_user_cols = {c["name"] for c in db.execute("PRAGMA table_info(users)").fetchall()}
+            if "google_sub" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
+            if "role" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+            if "plan" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'")
+            if "plan_expires_at" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN plan_expires_at BIGINT NOT NULL DEFAULT 0")
+            if "is_active" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
+            if "admin_note" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''")
+
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS google_subject ON users(google_sub)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+                jti TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at BIGINT NOT NULL
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS auth_expiry ON auth_sessions(expires_at)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS usage_counters (
+                scope TEXT NOT NULL, subject TEXT NOT NULL,
+                expires_at BIGINT NOT NULL, used INTEGER NOT NULL CHECK (used > 0),
+                PRIMARY KEY (scope, subject, expires_at)
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS usage_expiry ON usage_counters(expires_at)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS analysis_sessions (
+                session_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL, product_title TEXT NOT NULL,
+                source_url TEXT NOT NULL, mode TEXT NOT NULL,
+                total_reviews INTEGER NOT NULL, valid_reviews INTEGER NOT NULL,
+                negative_pct REAL NOT NULL, top_pain_point TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS shop_reports
+            ON analysis_sessions(user_id, created_at DESC, session_id DESC)
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS alert_settings (
+                user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                enabled INTEGER NOT NULL DEFAULT 0, channel TEXT NOT NULL DEFAULT 'telegram',
+                telegram_bot_token TEXT NOT NULL DEFAULT '', telegram_chat_id TEXT NOT NULL DEFAULT '',
+                webhook_url TEXT NOT NULL DEFAULT '', negative_pct_threshold REAL NOT NULL DEFAULT 25.0,
+                min_negative_reviews INTEGER NOT NULL DEFAULT 3, updated_at TEXT NOT NULL
+            )
+        """)
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS alert_logs (
+                id {identity},
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL, session_id TEXT NOT NULL,
+                product_title TEXT NOT NULL, channel TEXT NOT NULL,
+                status TEXT NOT NULL, summary_text TEXT NOT NULL
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS shop_alerts ON alert_logs(user_id, id DESC)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS verification_codes (
+                purpose TEXT NOT NULL,
+                target TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                user_id TEXT NOT NULL DEFAULT '',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                expires_at BIGINT NOT NULL,
+                PRIMARY KEY (purpose, target)
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS verification_expiry ON verification_codes(expires_at)")
+        _init_billing(db, identity)
+
+
+def _take(db: Database, scope: str, subject: str, expires_at: int, limit: int, units: int = 1) -> bool:
+    if not 1 <= units <= limit:
+        return False
+    row = db.execute(
+        """INSERT INTO usage_counters (scope, subject, expires_at, used) VALUES (?, ?, ?, ?)
+           ON CONFLICT(scope, subject, expires_at) DO UPDATE SET used = usage_counters.used + excluded.used
+           WHERE usage_counters.used <= ? RETURNING used""",
+        (scope, subject, expires_at, units, limit - units),
+    ).fetchone()
+    return row is not None
+
+
+def reserve_usage(scope: str, subject: str, now: int, expires_at: int, limit: int) -> bool:
+    with _connect() as db:
+        db.execute("DELETE FROM usage_counters WHERE expires_at <= ?", (now,))
+        return _take(db, scope, subject, expires_at, limit)
+
+
+class _ProjectFull(Exception):
+    pass
+
+
+def reserve_ai_usage(scope: str, user_id: str, expires_at: int, limit: int,
+                     project_limit: int, calls: int) -> str:
+    """Admit the whole job or roll back both reservations, including across workers."""
+    try:
+        with _connect() as db:
+            if not _take(db, scope, user_id, expires_at, limit):
+                return "shop"
+            if not _take(db, "gemini_calls", "project", expires_at, project_limit, calls):
+                raise _ProjectFull
+    except _ProjectFull:
+        return "project"
+    return "admitted"
+
+
+def project_calls(expires_at: int) -> int:
+    with _connect() as db:
+        row = db.execute(
+            """SELECT used FROM usage_counters
+               WHERE scope='gemini_calls' AND subject='project' AND expires_at=?""",
+            (expires_at,),
+        ).fetchone()
+        return row["used"] if row else 0
+
+
+def read_daily_usage(user_id: str, expires_at: int) -> dict[str, int]:
+    with _connect() as db:
+        rows = db.execute(
+            """SELECT scope, used FROM usage_counters
+               WHERE scope IN ('analysis', 'tools') AND subject = ? AND expires_at = ?""",
+            (user_id, expires_at),
+        ).fetchall()
+        return {row["scope"]: row["used"] for row in rows}
+
+
+def _normalize_user_row(row: Any) -> dict[str, Any]:
+    data = dict(row)
+    email = str(data["email"]).casefold()
+    is_cfg_admin = bool(data["id"]) and str(data["id"]) == configured_admin_id()
+    role = "admin" if is_cfg_admin else "user"
+    raw_plan = str(data.get("plan") or "free")
+    expires_at = 0 if is_cfg_admin else int(data.get("plan_expires_at") or 0)
+    plan = "business" if is_cfg_admin else effective_user_plan(raw_plan, expires_at)
+    return {
+        "id": str(data["id"]),
+        "email": email,
+        "password_hash": str(data.get("password_hash") or ""),
+        "role": role,
+        "plan": plan,
+        "plan_expires_at": expires_at if plan != "free" else 0,
+        "is_active": bool(data.get("is_active", 1)),
+    }
+
+
+def create_user(email: str, password_hash: str) -> dict[str, Any] | None:
+    user_id = uuid.uuid4().hex
+    with _connect() as db:
+        inserted = db.execute(
+            """INSERT INTO users (id, email, password_hash, created_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(email) DO NOTHING""",
+            (user_id, email, password_hash, _now()),
+        )
+        if not inserted.rowcount:
+            return None
+        row = db.execute(
+            "SELECT id, email, password_hash, role, plan, plan_expires_at, is_active FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        return _normalize_user_row(row) if row else None
+
+
+def find_user(email: str) -> dict[str, Any] | None:
+    with _connect() as db:
+        row = db.execute(
+            """SELECT id, email, password_hash, role, plan, plan_expires_at, is_active, google_sub
+               FROM users WHERE email = ?""",
+            (email,),
+        ).fetchone()
+        if not row:
+            return None
+        # Legacy Google-only accounts without a subject can prove ownership via their inbox.
+        return {**_normalize_user_row(row), "allow_password_reset": row["google_sub"] is None}
+
+
+def get_user_by_id(user_id: str) -> dict[str, Any] | None:
+    with _connect() as db:
+        row = db.execute(
+            "SELECT id, email, password_hash, role, plan, plan_expires_at, is_active FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        return _normalize_user_row(row) if row else None
+
+
+def find_or_create_oauth_user(email: str, subject: str, allow_signup: bool) -> dict[str, Any] | None:
+    """Google identifies users by subject. Never link a password account by matching email."""
+    with _connect() as db:
+        # Backfill google_sub for pre-migration Google-only accounts (!google-oauth-only cannot be registered via password).
+        db.execute(
+            """UPDATE users SET google_sub = ?
+               WHERE email = ? AND password_hash = '!google-oauth-only' AND google_sub IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM users WHERE google_sub = ?)""",
+            (subject, email, subject),
+        )
+        if allow_signup:
+            db.execute(
+                """INSERT INTO users (id, email, password_hash, created_at, google_sub)
+                   VALUES (?, ?, '!google-oauth-only', ?, ?) ON CONFLICT DO NOTHING""",
+                (uuid.uuid4().hex, email, _now(), subject),
+            )
+        row = db.execute(
+            """SELECT id, email, password_hash, role, plan, plan_expires_at, is_active FROM users
+               WHERE google_sub = ? AND email = ?""",
+            (subject, email),
+        ).fetchone()
+        return _normalize_user_row(row) if row else None
+
+
+def update_user_password(email: str, password_hash: str) -> dict[str, Any] | None:
+    """Update credentials and invalidate all earlier JWT sessions and pending pair codes."""
+    with _connect() as db:
+        row = db.execute(
+            """UPDATE users SET password_hash = ? WHERE email = ? AND is_active = 1 AND google_sub IS NULL
+               RETURNING id, email, password_hash, role, plan, plan_expires_at, is_active""",
+            (password_hash, email),
+        ).fetchone()
+        if not row:
+            return None
+        db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (row["id"],))
+        db.execute("DELETE FROM verification_codes WHERE user_id = ?", (row["id"],))
+        return _normalize_user_row(row)
+
+
+def store_verification_code(
+    purpose: str,
+    target: str,
+    code_hash: str,
+    expires_at: int,
+    user_id: str = "",
+) -> None:
+    now = int(time.time())
+    with _connect() as db:
+        db.execute("DELETE FROM verification_codes WHERE expires_at <= ?", (now,))
+        if purpose == "ext_pair":
+            db.execute("DELETE FROM verification_codes WHERE purpose = 'ext_pair' AND user_id = ?", (user_id,))
+        db.execute(
+            """INSERT INTO verification_codes (purpose, target, code_hash, user_id, attempts, expires_at)
+               VALUES (?, ?, ?, ?, 0, ?)
+               ON CONFLICT(purpose, target) DO UPDATE SET
+                   code_hash = excluded.code_hash,
+                   user_id = excluded.user_id,
+                   attempts = 0,
+                   expires_at = excluded.expires_at""",
+            (purpose, target, code_hash, user_id, expires_at),
+        )
+
+
+def revoke_otp_code(purpose: str, target: str, code_hash: str) -> None:
+    with _connect() as db:
+        db.execute(
+            "DELETE FROM verification_codes WHERE purpose = ? AND target = ? AND code_hash = ?",
+            (purpose, target, code_hash),
+        )
+
+
+def consume_otp_code(purpose: str, target: str, candidate_hash: str, max_attempts: int = 5) -> bool:
+    """Claim an attempt under a write lock, including concurrent PostgreSQL requests."""
+    with _connect() as db:
+        row = db.execute(
+            """UPDATE verification_codes SET attempts = attempts + 1
+               WHERE purpose = ? AND target = ? AND attempts < ? AND expires_at > ?
+               RETURNING code_hash, attempts""",
+            (purpose, target, max_attempts, int(time.time())),
+        ).fetchone()
+        if not row:
+            return False
+        matched = hmac.compare_digest(str(row["code_hash"]), candidate_hash)
+        if matched or row["attempts"] >= max_attempts:
+            db.execute(
+                "DELETE FROM verification_codes WHERE purpose = ? AND target = ?",
+                (purpose, target),
+            )
+        return matched
+
+
+def consume_extension_pair_code(code_hash: str) -> dict[str, Any] | None:
+    """Consume a one-time Chrome Extension pairing code and return its owner shop."""
+    now = int(time.time())
+    with _connect() as db:
+        db.execute("DELETE FROM verification_codes WHERE expires_at <= ?", (now,))
+        row = db.execute(
+            """DELETE FROM verification_codes
+               WHERE purpose = 'ext_pair' AND target = ? AND expires_at > ?
+               RETURNING user_id""",
+            (code_hash, now),
+        ).fetchone()
+        if not row or not row["user_id"]:
+            return None
+        user = db.execute(
+            "SELECT id, email, password_hash, role, plan, plan_expires_at, is_active FROM users WHERE id = ?",
+            (row["user_id"],),
+        ).fetchone()
+        if not user:
+            return None
+        norm = _normalize_user_row(user)
+        return norm if norm["is_active"] else None
+
+
+def start_auth_session(user_id: str, jti: str, expires_at: int, expected_hash: str) -> bool:
+    """A pending sign-in must not survive a concurrent password reset or account lock."""
+    with _connect() as db:
+        db.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (int(time.time()),))
+        row = db.execute(
+            "SELECT password_hash FROM users WHERE id = ? AND is_active = 1"
+            + (" FOR UPDATE" if db.postgres else ""),
+            (user_id,),
+        ).fetchone()
+        if not row or row["password_hash"] != expected_hash:
+            return False
+        db.execute("INSERT INTO auth_sessions (jti,user_id,expires_at) VALUES (?,?,?)",
+                   (jti, user_id, expires_at))
+        return True
+
+
+def session_user(user_id: str, jti: str) -> dict[str, Any] | None:
+    with _connect() as db:
+        row = db.execute(
+            """SELECT users.id, users.email, users.password_hash, users.role,
+                      users.plan, users.plan_expires_at, users.is_active
+               FROM users JOIN auth_sessions ON users.id = auth_sessions.user_id
+               WHERE users.id = ? AND auth_sessions.jti = ? AND auth_sessions.expires_at > ?""",
+            (user_id, jti, int(time.time())),
+        ).fetchone()
+        if not row:
+            return None
+        norm = _normalize_user_row(row)
+        return norm if norm["is_active"] else None
+
+
+def session_email(user_id: str, jti: str) -> str | None:
+    u = session_user(user_id, jti)
+    return str(u["email"]) if u else None
+
+
+def end_auth_session(user_id: str, jti: str) -> None:
+    with _connect() as db:
+        db.execute("DELETE FROM auth_sessions WHERE user_id = ? AND jti = ?", (user_id, jti))
+        db.execute("DELETE FROM verification_codes WHERE user_id = ? AND purpose = 'ext_pair'", (user_id,))
+
+
+def save_session_db(user_id: str, result: AnalysisResult) -> None:
+    kpis = result.kpis
+    with _connect() as db:
+        if db.postgres:
+            # Serialize retention only within this shop, including concurrent streams.
+            db.execute("SELECT id FROM users WHERE id = ? FOR UPDATE", (user_id,))
+        db.execute(
+            """INSERT INTO analysis_sessions (
+                user_id, session_id, created_at, product_title, source_url, mode,
+                total_reviews, valid_reviews, negative_pct, top_pain_point, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (user_id, result.session_id, _now(), result.product_title or "Phiên phân tích không tên",
+             result.source_url or "", result.mode, kpis.total_reviews, kpis.valid_reviews,
+             kpis.negative_pct, kpis.top_pain_point, result.model_dump_json()),
+        )
+        db.execute(
+            """DELETE FROM analysis_sessions WHERE user_id = ? AND session_id NOT IN (
+                SELECT session_id FROM analysis_sessions WHERE user_id = ?
+                ORDER BY created_at DESC, session_id DESC LIMIT ?
+            )""",
+            (user_id, user_id, MAX_STORED_SESSIONS),
+        )
+
+
+def list_sessions_db(user_id: str, limit: int = MAX_STORED_SESSIONS) -> list[dict[str, Any]]:
+    with _connect() as db:
+        rows = db.execute(
+            """SELECT session_id, created_at, product_title, source_url, mode,
+                      total_reviews, valid_reviews, negative_pct, top_pain_point
+               FROM analysis_sessions WHERE user_id = ?
+               ORDER BY created_at DESC, session_id DESC LIMIT ?""",
+            (user_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_session_db(user_id: str, session_id: str) -> AnalysisResult | None:
+    with _connect() as db:
+        row = db.execute(
+            "SELECT payload_json FROM analysis_sessions WHERE user_id = ? AND session_id = ?",
+            (user_id, session_id),
+        ).fetchone()
+        return AnalysisResult.model_validate_json(row["payload_json"]) if row else None
+
+
+def delete_session_db(user_id: str, session_id: str) -> bool:
+    with _connect() as db:
+        return db.execute(
+            "DELETE FROM analysis_sessions WHERE user_id = ? AND session_id = ?",
+            (user_id, session_id),
+        ).rowcount > 0
+
+
+def mask_secret_token(token: str) -> str:
+    clean = token.strip()
+    if not clean:
+        return ""
+    return "***" if len(clean) <= 6 else f"***{clean[-4:]}"
+
+
+def get_alert_settings_raw(user_id: str) -> dict[str, Any]:
+    with _connect() as db:
+        row = db.execute(
+            """SELECT enabled, channel, telegram_bot_token, telegram_chat_id,
+                      webhook_url, negative_pct_threshold, min_negative_reviews
+               FROM alert_settings WHERE user_id = ?""",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return AlertConfigInput().model_dump()
+        return {**dict(row), "enabled": bool(row["enabled"])}
+
+
+def update_alert_settings(user_id: str, inp: AlertConfigInput) -> None:
+    token = inp.telegram_bot_token.strip()
+    keep = token == "UNCHANGED" or token.startswith("***")
+    with _connect() as db:
+        db.execute(
+            """INSERT INTO alert_settings (
+                user_id, enabled, channel, telegram_bot_token, telegram_chat_id,
+                webhook_url, negative_pct_threshold, min_negative_reviews, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                enabled = excluded.enabled, channel = excluded.channel,
+                telegram_bot_token = CASE WHEN ? THEN alert_settings.telegram_bot_token
+                                          ELSE excluded.telegram_bot_token END,
+                telegram_chat_id = excluded.telegram_chat_id, webhook_url = excluded.webhook_url,
+                negative_pct_threshold = excluded.negative_pct_threshold,
+                min_negative_reviews = excluded.min_negative_reviews, updated_at = excluded.updated_at""",
+            (user_id, int(inp.enabled), inp.channel, "" if keep else token,
+             inp.telegram_chat_id.strip(), inp.webhook_url.strip(),
+             max(0.0, min(100.0, inp.negative_pct_threshold)),
+             max(1, min(1000, inp.min_negative_reviews)), _now(), keep),
+        )
+
+
+def delete_alert_settings(user_id: str) -> None:
+    with _connect() as db:
+        db.execute("DELETE FROM alert_settings WHERE user_id = ?", (user_id,))
+
+
+def add_alert_log(
+    user_id: str, session_id: str, product_title: str, channel: str, status: str, summary_text: str,
+) -> AlertLogItem:
+    with _connect() as db:
+        row = db.execute(
+            """INSERT INTO alert_logs (
+                user_id, created_at, session_id, product_title, channel, status, summary_text
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            RETURNING id, created_at, session_id, product_title, channel, status, summary_text""",
+            (user_id, _now(), session_id or "", product_title or "Báo cáo phân tích",
+             channel, status, summary_text[:1000]),
+        ).fetchone()
+        return AlertLogItem(**dict(row))
+
+
+def list_alert_logs(user_id: str, limit: int = 15) -> list[AlertLogItem]:
+    with _connect() as db:
+        rows = db.execute(
+            """SELECT id, created_at, session_id, product_title, channel, status, summary_text
+               FROM alert_logs WHERE user_id = ? ORDER BY id DESC LIMIT ?""",
+            (user_id, limit),
+        ).fetchall()
+        return [AlertLogItem(**dict(row)) for row in rows]
+
+
+# ---- Explicit transfer instructions and manual owner reconciliation ----
+
+BILLING_TERM_DAYS = 30
+_BANK_FIELDS = ("bank_id", "account_no", "account_name")
+
+
+class BillingConflict(ValueError):
+    """Safe, user-facing message when a payment or staff mutation is no longer valid."""
+
+
+def _init_billing(db: Database, identity: str) -> None:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS billing_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            bank_id TEXT NOT NULL DEFAULT '',
+            account_no TEXT NOT NULL DEFAULT '',
+            account_name TEXT NOT NULL DEFAULT '',
+            pro_price_vnd INTEGER NOT NULL DEFAULT 199000,
+            business_price_vnd INTEGER NOT NULL DEFAULT 499000,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS billing_orders (
+            order_code TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+            user_email TEXT NOT NULL,
+            target_plan TEXT NOT NULL CHECK (target_plan IN ('pro','business')),
+            amount_vnd INTEGER NOT NULL CHECK (amount_vnd > 0),
+            months INTEGER NOT NULL CHECK (months BETWEEN 1 AND 12),
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+            created_at TEXT NOT NULL,
+            processed_at TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    # Upgrade early installations without activating any prior bank recipient.
+    migrations = {
+        "billing_settings": {"payments_enabled": "INTEGER NOT NULL DEFAULT 0"},
+        "billing_orders": {
+            "transaction_ref": "TEXT",
+            "entitlement_expires_at": "BIGINT NOT NULL DEFAULT 0",
+            "promo_code": "TEXT NOT NULL DEFAULT ''",
+            "discount_vnd": "INTEGER NOT NULL DEFAULT 0",
+            **{key: "TEXT NOT NULL DEFAULT ''" for key in _BANK_FIELDS},
+        },
+    }
+    for table, columns in migrations.items():
+        if db.postgres:
+            existing = {row["column_name"] for row in db.execute(
+                """SELECT column_name FROM information_schema.columns
+                   WHERE table_schema = ? AND table_name = ?""", (POSTGRES_SCHEMA, table)
+            )}
+        else:
+            existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+        for key, definition in columns.items():
+            if key not in existing:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {key} {definition}")
+    db.execute(
+        """INSERT INTO billing_settings (id,bank_id,account_no,account_name,pro_price_vnd,business_price_vnd,updated_at)
+           VALUES (1,'','','',199000,499000,?) ON CONFLICT(id) DO NOTHING""", (_now(),)
+    )
+    db.execute("""UPDATE billing_settings SET account_name = ''
+                  WHERE account_no = '' AND account_name <> '' AND payments_enabled = 0""")
+    db.execute("CREATE INDEX IF NOT EXISTS billing_orders_user ON billing_orders(user_id, created_at DESC)")
+    db.execute("CREATE INDEX IF NOT EXISTS billing_orders_status ON billing_orders(status, created_at DESC)")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS transfer_ref ON billing_orders(transaction_ref)")
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS admin_audit (
+            id {identity}, created_at TEXT NOT NULL, actor_id TEXT NOT NULL,
+            actor_email TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, detail TEXT NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS system_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            registration_open INTEGER NOT NULL DEFAULT 1,
+            daily_gemini_limit INTEGER NOT NULL DEFAULT -1,
+            banner_enabled INTEGER NOT NULL DEFAULT 0,
+            banner_tone TEXT NOT NULL DEFAULT 'info' CHECK (banner_tone IN ('info','promo','warning')),
+            banner_title TEXT NOT NULL DEFAULT '',
+            banner_message TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )
+    """)
+    db.execute(
+        """INSERT INTO system_settings (id, updated_at)
+           VALUES (1, ?) ON CONFLICT(id) DO NOTHING""",
+        (_now(),),
+    )
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS promo_codes (
+            code TEXT PRIMARY KEY,
+            kind TEXT NOT NULL CHECK (kind IN ('gift_plan','discount_pct')),
+            target_plan TEXT NOT NULL DEFAULT 'pro' CHECK (target_plan IN ('pro','business','any')),
+            duration_days INTEGER NOT NULL DEFAULT 7,
+            discount_pct INTEGER NOT NULL DEFAULT 0,
+            max_uses INTEGER NOT NULL DEFAULT 50,
+            used_count INTEGER NOT NULL DEFAULT 0,
+            expires_at BIGINT NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            description TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS promo_redemptions (
+            code TEXT NOT NULL REFERENCES promo_codes(code) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            redeemed_at TEXT NOT NULL,
+            order_code TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (code, user_id)
+        )
+    """)
+
+
+@contextmanager
+def _billing_write() -> Iterator[Database]:
+    with _connect() as db:
+        if not db.postgres:
+            db.execute("BEGIN IMMEDIATE")
+        yield db
+
+
+def _locked_user(db: Database, user_id: str) -> dict[str, Any] | None:
+    row = db.execute(
+        """SELECT id, email, plan, plan_expires_at, is_active FROM users WHERE id = ?"""
+        + (" FOR UPDATE" if db.postgres else ""), (user_id,),
+    ).fetchone()
+    return _normalize_user_row(row) if row else None
+
+
+def _audit(db: Database, actor_id: str, action: str, target: str, detail: str) -> None:
+    # Keep operational metadata only. Never persist bank details, transaction refs or free-text notes here.
+    if actor_id != configured_admin_id():
+        raise BillingConflict("Quyền quản trị đã thay đổi. Vui lòng đăng nhập lại.")
+    written = db.execute(
+        """INSERT INTO admin_audit (created_at,actor_id,actor_email,action,target,detail)
+           SELECT ?,id,email,?,?,? FROM users WHERE id = ? AND is_active = 1""",
+        (_now(), action, target, detail, actor_id),
+    )
+    if written.rowcount != 1:
+        raise BillingConflict("Tài khoản quản trị không còn hoạt động.")
+
+
+def admin_audit_log() -> list[dict[str, Any]]:
+    with _connect() as db:
+        rows = db.execute(
+            """SELECT id,created_at,actor_email,action,target,detail
+               FROM admin_audit ORDER BY id DESC LIMIT 100"""
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def _billing_settings(db: Database, lock: bool = False) -> dict[str, Any]:
+    row = db.execute(
+        """SELECT bank_id,account_no,account_name,pro_price_vnd,business_price_vnd,payments_enabled
+           FROM billing_settings WHERE id = 1"""
+        + (" FOR UPDATE" if lock and db.postgres else ""),
+    ).fetchone()
+    return {**dict(row), "payments_enabled": bool(row["payments_enabled"])}
+
+
+def update_billing_settings(actor_id: str, inp: BillingSettingsInput) -> dict[str, Any]:
+    with _billing_write() as db:
+        previous = _billing_settings(db, lock=True)
+        changed = any(previous[k] != getattr(inp, k) for k in _BANK_FIELDS)
+        if changed and db.execute(
+            "SELECT 1 FROM billing_orders WHERE status='pending' AND account_no <> '' LIMIT 1"
+        ).fetchone():
+            raise BillingConflict("Hãy đối soát các đơn đang chờ trước khi đổi tài khoản nhận tiền.")
+        db.execute(
+            """UPDATE billing_settings SET bank_id=?, account_no=?, account_name=?,
+               pro_price_vnd=?, business_price_vnd=?, payments_enabled=?, updated_at=? WHERE id=1""",
+            (inp.bank_id, inp.account_no, inp.account_name, inp.pro_price_vnd,
+             inp.business_price_vnd, int(inp.payments_enabled), _now()),
+        )
+        detail = (
+            f"{'Bật' if inp.payments_enabled else 'Tắt'} nhận tiền. "
+            f"Pro {inp.pro_price_vnd} đ, Business {inp.business_price_vnd} đ."
+        )
+        if changed:
+            detail += " Đã đổi thông tin người nhận."
+        _audit(db, actor_id, "Cấu hình thanh toán", "Hệ thống", detail)
+        return _billing_settings(db)
+
+
+def _order_item(row: Any, *, show_bank: bool = True) -> BillingOrderItem:
+    data = dict(row)
+    if not show_bank:
+        data.update(dict.fromkeys(_BANK_FIELDS, ""))
+    return BillingOrderItem(**data)
+
+
+def shop_billing(user_id: str, is_admin: bool) -> dict[str, Any]:
+    with _connect() as db:
+        settings = _billing_settings(db)
+        if not settings["payments_enabled"] and not is_admin:
+            settings.update(dict.fromkeys(_BANK_FIELDS, ""))
+        rows = db.execute(
+            """SELECT * FROM billing_orders WHERE user_id = ?
+               ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 15""",
+            (user_id,),
+        ).fetchall()
+        return {
+            **settings, "term_days": BILLING_TERM_DAYS,
+            "orders": [_order_item(r, show_bank=settings["payments_enabled"] and r["status"] == "pending")
+                       for r in rows],
+        }
+
+
+def _check_plan_change(user: dict[str, Any], target_plan: str) -> None:
+    if not user["is_active"] or user["role"] == "admin":
+        raise BillingConflict("Tài khoản này không thể nhận gói trả phí.")
+    if user["plan"] != "free":
+        if not user["plan_expires_at"]:
+            raise BillingConflict("Tài khoản đã có gói không giới hạn thời hạn.")
+        if user["plan"] != target_plan:
+            raise BillingConflict("Gói hiện tại còn hiệu lực. Chỉ có thể gia hạn cùng gói.")
+
+
+def create_billing_order(user_id: str, inp: CreateBillingOrderInput) -> BillingOrderItem:
+    with _billing_write() as db:
+        settings = _billing_settings(db, lock=True)
+        if not settings["payments_enabled"] or not all(settings[key] for key in _BANK_FIELDS):
+            raise BillingConflict("Hệ thống đang tạm dừng nhận thanh toán.")
+        # Lock the shop first so simultaneous submissions cannot open multiple payment requests.
+        user = _locked_user(db, user_id)
+        if not user:
+            raise BillingConflict("Tài khoản không tồn tại.")
+        _check_plan_change(user, inp.target_plan)
+        pending = db.execute(
+            """SELECT * FROM billing_orders WHERE user_id=? AND status='pending'
+               ORDER BY created_at DESC LIMIT 1""", (user_id,),
+        ).fetchone()
+        if pending:
+            if (
+                pending["target_plan"] == inp.target_plan
+                and pending["months"] == inp.months
+                and pending["amount_vnd"] == inp.expected_amount_vnd
+                and (pending["promo_code"] or "") == inp.promo_code
+                and pending["account_no"]
+            ):
+                return _order_item(pending)
+            raise BillingConflict("Bạn đã có đơn chờ xử lý. Hãy kiểm tra đơn hiện tại.")
+
+        base_amount = settings[f"{inp.target_plan}_price_vnd"] * inp.months
+        discount_vnd = 0
+        promo_code = inp.promo_code.strip().upper()
+        if promo_code:
+            promo = _validate_promo_row(db, user_id, promo_code, lock=True)
+            if promo["kind"] != "discount_pct":
+                raise BillingConflict("Đây là mã kích hoạt gói trực tiếp. Hãy dùng ở ô Kích hoạt Giftcode.")
+            if promo["target_plan"] not in ("any", inp.target_plan):
+                raise BillingConflict(f"Mã {promo_code} chỉ áp dụng cho gói {promo['target_plan'].upper()}.")
+            discount_vnd = (base_amount * int(promo["discount_pct"])) // 100
+            amount = max(10_000, base_amount - discount_vnd)
+        else:
+            amount = base_amount
+
+        if amount != inp.expected_amount_vnd:
+            raise BillingConflict("Bảng giá hoặc mã giảm giá đã thay đổi. Hãy tải lại và kiểm tra tổng tiền.")
+
+        code = "RP" + uuid.uuid4().hex[:16].upper()
+        if promo_code:
+            claimed = db.execute(
+                """INSERT INTO promo_redemptions (code, user_id, redeemed_at, order_code)
+                   VALUES (?, ?, ?, ?) ON CONFLICT(code, user_id) DO NOTHING""",
+                (promo_code, user_id, _now(), code),
+            )
+            if not claimed.rowcount:
+                raise BillingConflict("Shop của bạn đã sử dụng mã ưu đãi này rồi.")
+            taken = db.execute(
+                """UPDATE promo_codes SET used_count = used_count + 1
+                   WHERE code = ? AND is_active = 1 AND used_count < max_uses""",
+                (promo_code,),
+            )
+            if not taken.rowcount:
+                raise BillingConflict("Mã ưu đãi vừa hết lượt sử dụng.")
+
+        row = db.execute(
+            """INSERT INTO billing_orders (order_code,user_id,user_email,target_plan,amount_vnd,
+                   months,created_at,bank_id,account_no,account_name,promo_code,discount_vnd)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *""",
+            (code, user_id, user["email"], inp.target_plan, amount, inp.months, _now(),
+             settings["bank_id"], settings["account_no"], settings["account_name"], promo_code, discount_vnd),
+        ).fetchone()
+        return _order_item(row)
+
+
+def list_all_billing_orders(status_filter: str = "", limit: int = 100) -> list[AdminOrderItem]:
+    with _connect() as db:
+        rows = db.execute(
+            """SELECT * FROM billing_orders WHERE (? = '' OR status = ?)
+               ORDER BY created_at DESC LIMIT ?""", (status_filter, status_filter, limit),
+        ).fetchall()
+        return [AdminOrderItem(**dict(row)) for row in rows]
+
+
+def process_billing_order(
+    actor_id: str, order_code: str, inp: AdminProcessOrderInput,
+) -> BillingOrderItem | None:
+    """A bank reference can fund precisely one order. Order, entitlement and audit commit together."""
+    with _billing_write() as db:
+        row = db.execute(
+            "SELECT * FROM billing_orders WHERE order_code = ?" + (" FOR UPDATE" if db.postgres else ""),
+            (order_code.strip().upper(),),
+        ).fetchone()
+        if not row:
+            return None
+
+        status = "approved" if inp.action == "approve" else "rejected"
+        if status == "approved" and inp.confirmed_amount_vnd != row["amount_vnd"]:
+            raise BillingConflict("Số tiền thực nhận không khớp với đơn.")
+        if row["status"] != "pending":
+            if row["status"] == status and (
+                (status == "approved" and row["transaction_ref"] == inp.transaction_ref)
+                or (status == "rejected" and row["note"] == inp.note)
+            ):
+                return _order_item(row)
+            raise BillingConflict("Đơn đã được xử lý. Vui lòng tải lại danh sách.")
+
+        expiry = 0
+        if status == "approved":
+            user = _locked_user(db, row["user_id"])
+            if not user or row["user_id"] == actor_id:
+                raise BillingConflict("Không thể cấp gói cho tài khoản này.")
+            _check_plan_change(user, row["target_plan"])
+            expiry = max(int(time.time()), user["plan_expires_at"]) + row["months"] * BILLING_TERM_DAYS * 86400
+
+        try:
+            updated = db.execute(
+                """UPDATE billing_orders SET status=?, processed_at=?, note=?, transaction_ref=?,
+                       entitlement_expires_at=? WHERE order_code=? AND status='pending' RETURNING *""",
+                (status, _now(), inp.note, inp.transaction_ref or None, expiry, row["order_code"]),
+            ).fetchone()
+        except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation) as exc:
+            raise BillingConflict("Mã giao dịch đã được dùng để xác nhận đơn khác.") from exc
+        if not updated:
+            raise BillingConflict("Đơn đã được xử lý.")
+        if status == "approved":
+            db.execute("UPDATE users SET plan=?, plan_expires_at=? WHERE id=?",
+                       (row["target_plan"], expiry, row["user_id"]))
+        elif row["promo_code"]:
+            released = db.execute(
+                "DELETE FROM promo_redemptions WHERE code=? AND user_id=? AND order_code=?",
+                (row["promo_code"], row["user_id"], row["order_code"]),
+            )
+            if released.rowcount:
+                db.execute(
+                    """UPDATE promo_codes SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END
+                       WHERE code=?""",
+                    (row["promo_code"],),
+                )
+        action = "Xác nhận thanh toán" if status == "approved" else "Từ chối đơn"
+        _audit(db, actor_id, action, row["order_code"],
+               f"{row['target_plan'].upper()}, {row['months']} kỳ, {row['amount_vnd']} đ.")
+        return _order_item(updated)
+
+
+def admin_list_users(
+    search: str,
+    midnight_ts: int,
+    limit: int = 100,
+    plan_filter: str = "",
+    sort_by: str = "newest",
+) -> list[dict[str, Any]]:
+    # Only aggregated counts. No credentials or shop report text belongs in this view.
+    with _connect() as db:
+        rows = db.execute(
+            """SELECT u.id, u.email, u.plan, u.plan_expires_at, u.is_active, u.created_at,
+                      COALESCE(u.admin_note, '') AS admin_note,
+                      (SELECT COUNT(*) FROM analysis_sessions s WHERE s.user_id=u.id) AS report_count,
+                      COALESCE((SELECT MAX(s.created_at) FROM analysis_sessions s WHERE s.user_id=u.id), '') AS last_report_at,
+                      COALESCE(a.used,0) AS analysis_used_today, COALESCE(t.used,0) AS tools_used_today
+               FROM users u
+               LEFT JOIN usage_counters a ON a.subject=u.id AND a.scope='analysis' AND a.expires_at=?
+               LEFT JOIN usage_counters t ON t.subject=u.id AND t.scope='tools' AND t.expires_at=?
+               WHERE u.email LIKE ? ORDER BY u.created_at DESC LIMIT ?""",
+            (midnight_ts, midnight_ts, f"%{search.strip().casefold()}%", 500),
+        ).fetchall()
+        users = []
+        for row in rows:
+            norm = _normalize_user_row(row)
+            entry = {
+                **dict(row),
+                **{field: norm[field] for field in ("role", "plan", "plan_expires_at", "is_active")},
+            }
+            if plan_filter == "locked" and entry["is_active"]:
+                continue
+            if plan_filter in ("free", "pro", "business") and (
+                entry["role"] == "admin" or entry["plan"] != plan_filter
+            ):
+                continue
+            users.append(entry)
+
+        if sort_by == "usage":
+            users.sort(
+                key=lambda item: (
+                    int(item["analysis_used_today"]) + int(item["tools_used_today"]),
+                    int(item["report_count"]),
+                    str(item["created_at"]),
+                ),
+                reverse=True,
+            )
+        elif sort_by == "reports":
+            users.sort(
+                key=lambda item: (int(item["report_count"]), str(item["created_at"])),
+                reverse=True,
+            )
+        return users[:limit]
+
+
+def admin_update_user(actor_id: str, target_id: str, inp: AdminUpdateUserInput) -> bool:
+    with _billing_write() as db:
+        user = _locked_user(db, target_id)
+        if not user:
+            return False
+        if target_id == actor_id or user["role"] == "admin":
+            raise BillingConflict("Không thể thay đổi tài khoản chủ hệ thống tại đây.")
+        changes = []
+        if inp.plan is not None:
+            if db.execute(
+                "SELECT 1 FROM billing_orders WHERE user_id=? AND status='pending' LIMIT 1", (target_id,)
+            ).fetchone():
+                raise BillingConflict("Hãy đối soát đơn chờ của shop trước khi đổi gói thủ công.")
+            expiry = 0 if inp.plan == "free" else int(time.time()) + inp.duration_days * 86400
+            db.execute("UPDATE users SET plan=?, plan_expires_at=? WHERE id=?",
+                       (inp.plan, expiry, target_id))
+            change = f"{user['plan'].upper()} → {inp.plan.upper()}"
+            changes.append(change + (f" ({inp.duration_days} ngày)" if expiry else ""))
+        if inp.is_active is not None:
+            db.execute("UPDATE users SET is_active=? WHERE id=?", (int(inp.is_active), target_id))
+            if not inp.is_active:
+                db.execute("DELETE FROM auth_sessions WHERE user_id=?", (target_id,))
+                db.execute("DELETE FROM verification_codes WHERE user_id=?", (target_id,))
+            changes.append("Mở khóa" if inp.is_active else "Khóa và thu hồi phiên")
+        if inp.reset_daily_quota:
+            db.execute(
+                "DELETE FROM usage_counters WHERE scope IN ('analysis', 'tools') AND subject=?",
+                (target_id,),
+            )
+            changes.append("Đặt lại hạn mức ngày")
+        if inp.admin_note is not None:
+            db.execute("UPDATE users SET admin_note=? WHERE id=?", (inp.admin_note, target_id))
+            changes.append("Cập nhật ghi chú CSKH")
+        _audit(db, actor_id, "Cập nhật shop", user["email"], ". ".join(changes))
+        return True
+
+
+def _vn_day_key(iso_text: str) -> str:
+    if not iso_text:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso_text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(VIETNAM_TZ).strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def admin_overview_stats(midnight_ts: int) -> dict[str, Any]:
+    # Active payments must match the shop's current entitlement. Exclude grants and the owner.
+    with _connect() as db:
+        owner_id = configured_admin_id()
+        now_ts = int(time.time())
+        params = (owner_id, now_ts)
+        paid = db.execute(
+            """SELECT u.plan, COUNT(*) AS shops, SUM(o.amount_vnd / o.months) AS monthly
+               FROM users u JOIN billing_orders o ON u.id=o.user_id
+               WHERE u.id<>? AND u.is_active=1 AND u.plan_expires_at>?
+                 AND o.status='approved' AND o.target_plan=u.plan
+                 AND o.entitlement_expires_at=u.plan_expires_at
+               GROUP BY u.plan""", params,
+        ).fetchall()
+
+        now_vn = datetime.now(VIETNAM_TZ)
+        start_14d_vn = (now_vn - timedelta(days=13)).replace(hour=0, minute=0, second=0, microsecond=0)
+        cutoff_14d_utc = start_14d_vn.astimezone(timezone.utc).isoformat()
+        cutoff_7d_utc = (now_vn - timedelta(days=7)).astimezone(timezone.utc).isoformat()
+
+        stats = db.execute(
+            """SELECT (SELECT COUNT(*) FROM users WHERE id<>?) AS total_users,
+                      (SELECT COUNT(*) FROM users WHERE id<>? AND created_at>=?) AS new_users_7d,
+                      (SELECT COUNT(*) FROM analysis_sessions) AS total_reports,
+                      (SELECT COUNT(*) FROM billing_orders WHERE status='pending') AS pending_orders,
+                      (SELECT COALESCE(SUM(amount_vnd),0) FROM billing_orders
+                          WHERE status='pending') AS pending_amount_vnd,
+                      (SELECT COALESCE(SUM(amount_vnd),0) FROM billing_orders
+                          WHERE status='approved') AS approved_revenue_vnd,
+                      (SELECT COUNT(*) FROM promo_codes
+                          WHERE is_active=1 AND used_count<max_uses AND (expires_at=0 OR expires_at>?)) AS active_promos,
+                      (SELECT COALESCE(SUM(used),0) FROM usage_counters
+                          WHERE scope IN ('analysis','tools') AND expires_at=?) AS ai_calls_today""",
+            (owner_id, owner_id, cutoff_7d_utc, now_ts, midnight_ts),
+        ).fetchone()
+
+        sys_cfg = _system_settings_row(db)
+
+        # Build 14-day daily time-series in Vietnam timezone (UTC+7) identically across SQLite & Postgres
+        buckets: dict[str, dict[str, Any]] = {}
+        for offset in range(14):
+            day = start_14d_vn + timedelta(days=offset)
+            iso_key = day.strftime("%Y-%m-%d")
+            buckets[iso_key] = {
+                "date": day.strftime("%d/%m"),
+                "iso_date": iso_key,
+                "revenue_vnd": 0,
+                "new_users": 0,
+                "new_reports": 0,
+            }
+
+        for r in db.execute(
+            "SELECT created_at FROM users WHERE id<>? AND created_at>=?",
+            (owner_id, cutoff_14d_utc),
+        ).fetchall():
+            k = _vn_day_key(str(r["created_at"]))
+            if k in buckets:
+                buckets[k]["new_users"] += 1
+
+        for r in db.execute(
+            "SELECT created_at FROM analysis_sessions WHERE created_at>=?",
+            (cutoff_14d_utc,),
+        ).fetchall():
+            k = _vn_day_key(str(r["created_at"]))
+            if k in buckets:
+                buckets[k]["new_reports"] += 1
+
+        for r in db.execute(
+            "SELECT processed_at, created_at, amount_vnd FROM billing_orders WHERE status='approved' AND processed_at>=?",
+            (cutoff_14d_utc,),
+        ).fetchall():
+            k = _vn_day_key(str(r["processed_at"] or r["created_at"]))
+            if k in buckets:
+                buckets[k]["revenue_vnd"] += int(r["amount_vnd"])
+
+        paid_counts = {row["plan"]: int(row["shops"]) for row in paid}
+        return {
+            **dict(stats),
+            "pro_users": paid_counts.get("pro", 0),
+            "business_users": paid_counts.get("business", 0),
+            "active_paid_users": sum(paid_counts.values()),
+            "estimated_mrr_vnd": sum(int(row["monthly"]) for row in paid),
+            "registration_open": bool(sys_cfg["registration_open"]),
+            "banner_enabled": bool(sys_cfg["banner_enabled"]),
+            "daily_series": list(buckets.values()),
+        }
+
+
+# ---- Super-Admin System Controls & Promo / Giftcode Engine ----
+
+
+def _system_settings_row(db: Database) -> dict[str, Any]:
+    row = db.execute(
+        """SELECT registration_open, daily_gemini_limit, banner_enabled,
+                  banner_tone, banner_title, banner_message
+           FROM system_settings WHERE id = 1"""
+    ).fetchone()
+    if not row:
+        return {
+            "registration_open": True,
+            "daily_gemini_limit": -1,
+            "banner_enabled": False,
+            "banner_tone": "info",
+            "banner_title": "",
+            "banner_message": "",
+        }
+    return {
+        **dict(row),
+        "registration_open": bool(row["registration_open"]),
+        "daily_gemini_limit": int(row["daily_gemini_limit"]),
+        "banner_enabled": bool(row["banner_enabled"]),
+    }
+
+
+def get_system_settings() -> dict[str, Any]:
+    with _connect() as db:
+        return _system_settings_row(db)
+
+
+def is_registration_open() -> bool:
+    try:
+        return bool(get_system_settings()["registration_open"])
+    except Exception:
+        return True
+
+
+def runtime_gemini_limit_override() -> int:
+    try:
+        return int(get_system_settings()["daily_gemini_limit"])
+    except Exception:
+        return -1
+
+
+def get_public_announcement() -> SystemAnnouncementResponse:
+    cfg = get_system_settings()
+    if not cfg["banner_enabled"] or not str(cfg["banner_message"]).strip():
+        return SystemAnnouncementResponse(enabled=False)
+    return SystemAnnouncementResponse(
+        enabled=True,
+        tone=cfg["banner_tone"],
+        title=str(cfg["banner_title"]),
+        message=str(cfg["banner_message"]),
+    )
+
+
+def update_system_settings(actor_id: str, inp: AdminSystemSettings) -> dict[str, Any]:
+    with _billing_write() as db:
+        db.execute(
+            """UPDATE system_settings SET
+                   registration_open=?, daily_gemini_limit=?, banner_enabled=?,
+                   banner_tone=?, banner_title=?, banner_message=?, updated_at=?
+               WHERE id=1""",
+            (
+                int(inp.registration_open),
+                int(inp.daily_gemini_limit),
+                int(inp.banner_enabled),
+                inp.banner_tone,
+                inp.banner_title,
+                inp.banner_message,
+                _now(),
+            ),
+        )
+        limit_note = "mặc định .env" if inp.daily_gemini_limit < 0 else f"{inp.daily_gemini_limit} lượt/ngày"
+        detail = (
+            f"Đăng ký: {'Mở' if inp.registration_open else 'Khóa'}. "
+            f"Trần Gemini: {limit_note}. "
+            f"Banner: {'Bật' if inp.banner_enabled else 'Tắt'}."
+        )
+        _audit(db, actor_id, "Cấu hình vận hành", "Hệ thống", detail)
+        return _system_settings_row(db)
+
+
+def _promo_item(row: Any) -> PromoCodeItem:
+    data = dict(row)
+    data["is_active"] = bool(data["is_active"])
+    return PromoCodeItem(**data)
+
+
+def admin_list_promo_codes(limit: int = 100) -> list[PromoCodeItem]:
+    with _connect() as db:
+        rows = db.execute(
+            "SELECT * FROM promo_codes ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [_promo_item(r) for r in rows]
+
+
+def admin_create_promo_code(actor_id: str, inp: PromoCodeCreateInput) -> PromoCodeItem:
+    expires_at = 0 if inp.valid_days == 0 else int(time.time()) + inp.valid_days * 86400
+    with _billing_write() as db:
+        exists = db.execute("SELECT 1 FROM promo_codes WHERE code = ?", (inp.code,)).fetchone()
+        if exists:
+            raise BillingConflict(f"Mã {inp.code} đã tồn tại. Vui lòng chọn mã khác.")
+        row = db.execute(
+            """INSERT INTO promo_codes (
+                   code, kind, target_plan, duration_days, discount_pct,
+                   max_uses, used_count, expires_at, is_active, description, created_at
+               ) VALUES (?,?,?,?,?,?,0,?,1,?,?) RETURNING *""",
+            (
+                inp.code,
+                inp.kind,
+                inp.target_plan,
+                inp.duration_days,
+                inp.discount_pct,
+                inp.max_uses,
+                expires_at,
+                inp.description,
+                _now(),
+            ),
+        ).fetchone()
+        summary = (
+            f"Giftcode {inp.target_plan.upper()} {inp.duration_days} ngày"
+            if inp.kind == "gift_plan"
+            else f"Giảm {inp.discount_pct}% ({inp.target_plan.upper()})"
+        )
+        _audit(db, actor_id, "Tạo mã ưu đãi", inp.code, f"{summary}, tối đa {inp.max_uses} lượt.")
+        return _promo_item(row)
+
+
+def admin_toggle_promo_code(actor_id: str, code: str, is_active: bool) -> PromoCodeItem | None:
+    clean = code.strip().upper()
+    with _billing_write() as db:
+        row = db.execute(
+            "UPDATE promo_codes SET is_active=? WHERE code=? RETURNING *",
+            (int(is_active), clean),
+        ).fetchone()
+        if not row:
+            return None
+        _audit(
+            db,
+            actor_id,
+            "Cập nhật mã ưu đãi",
+            clean,
+            "Mở kích hoạt lại" if is_active else "Tạm khóa mã",
+        )
+        return _promo_item(row)
+
+
+def _validate_promo_row(db: Database, user_id: str, code: str, *, lock: bool = False) -> dict[str, Any]:
+    now = int(time.time())
+    row = db.execute(
+        "SELECT * FROM promo_codes WHERE code = ?" + (" FOR UPDATE" if lock and db.postgres else ""),
+        (code,),
+    ).fetchone()
+    if not row or not row["is_active"]:
+        raise BillingConflict("Mã ưu đãi không tồn tại hoặc đã tạm ngưng.")
+    if int(row["expires_at"]) > 0 and int(row["expires_at"]) <= now:
+        raise BillingConflict("Mã ưu đãi đã hết hạn chương trình.")
+    if int(row["used_count"]) >= int(row["max_uses"]):
+        raise BillingConflict("Mã ưu đãi đã hết lượt sử dụng.")
+    already = db.execute(
+        "SELECT 1 FROM promo_redemptions WHERE code = ? AND user_id = ?",
+        (code, user_id),
+    ).fetchone()
+    if already:
+        raise BillingConflict("Shop của bạn đã sử dụng mã ưu đãi này rồi.")
+    return dict(row)
+
+
+def preview_promo_code(user_id: str, raw_code: str) -> PromoPreviewResponse:
+    code = raw_code.strip().upper()
+    with _connect() as db:
+        row = _validate_promo_row(db, user_id, code, lock=False)
+        return PromoPreviewResponse(
+            code=str(row["code"]),
+            kind=row["kind"],
+            target_plan=row["target_plan"],
+            duration_days=int(row["duration_days"]),
+            discount_pct=int(row["discount_pct"]),
+            description=str(row["description"]),
+        )
+
+
+def redeem_gift_code(user_id: str, raw_code: str) -> RedeemCodeResponse:
+    code = raw_code.strip().upper()
+    with _billing_write() as db:
+        user = _locked_user(db, user_id)
+        if not user or not user["is_active"]:
+            raise BillingConflict("Tài khoản không khả dụng.")
+        if user["role"] == "admin":
+            raise BillingConflict("Tài khoản Quản trị viên đã có đặc quyền gói cao nhất.")
+        promo = _validate_promo_row(db, user_id, code, lock=True)
+        if promo["kind"] != "gift_plan":
+            raise BillingConflict("Đây là mã giảm giá chuyển khoản. Hãy áp dụng khi tạo đơn nâng cấp bên dưới.")
+
+        target_plan: str = promo["target_plan"]
+        if target_plan not in ("pro", "business"):
+            raise BillingConflict("Cấu hình gói của mã không hợp lệ.")
+        now = int(time.time())
+        if user["plan"] == "business" and target_plan == "pro" and user["plan_expires_at"] > now:
+            raise BillingConflict("Shop đang sử dụng gói Business cao hơn gói của mã kích hoạt này.")
+
+        days = int(promo["duration_days"])
+        base_ts = user["plan_expires_at"] if (user["plan"] == target_plan and user["plan_expires_at"] > now) else now
+        new_expiry = base_ts + days * 86400
+
+        claimed = db.execute(
+            """INSERT INTO promo_redemptions (code, user_id, redeemed_at, order_code)
+               VALUES (?, ?, ?, '') ON CONFLICT(code, user_id) DO NOTHING""",
+            (code, user_id, _now()),
+        )
+        if not claimed.rowcount:
+            raise BillingConflict("Shop của bạn đã sử dụng mã ưu đãi này rồi.")
+        taken = db.execute(
+            """UPDATE promo_codes SET used_count = used_count + 1
+               WHERE code = ? AND is_active = 1 AND used_count < max_uses""",
+            (code,),
+        )
+        if not taken.rowcount:
+            raise BillingConflict("Mã ưu đãi vừa hết lượt sử dụng.")
+
+        db.execute(
+            "UPDATE users SET plan = ?, plan_expires_at = ? WHERE id = ?",
+            (target_plan, new_expiry, user_id),
+        )
+        return RedeemCodeResponse(
+            code=code,
+            activated_plan=target_plan,  # type: ignore[arg-type]
+            duration_days=days,
+            plan_expires_at=new_expiry,
+            message=f"Đã kích hoạt gói {target_plan.upper()} ({days} ngày) thành công!",
+        )

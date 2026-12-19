@@ -1,0 +1,521 @@
+"""Short-lived JWT bearer tokens, Google OAuth Sign-In, Email OTP & Password Reset."""
+
+from __future__ import annotations
+
+import hmac
+import os
+import re
+import secrets
+import time
+from functools import partial
+from threading import BoundedSemaphore
+from typing import Annotated, Literal
+
+import jwt
+from argon2 import PasswordHasher, Type
+from argon2.exceptions import InvalidHashError, VerificationError
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, EmailStr, SecretStr, TypeAdapter, ValidationError
+
+from . import storage
+from .mailer import (
+    get_google_client_id,
+    is_email_delivery_enabled,
+    is_production_env,
+    is_signup_otp_required,
+    is_smtp_configured,
+    send_otp_email,
+    signup_allowed_emails,
+)
+
+router = APIRouter(prefix="/api/auth", tags=["Tài khoản"])
+_bearer = HTTPBearer(auto_error=False)
+_hasher = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1, type=Type.ID)
+_hash_slots = BoundedSemaphore(3)
+_dummy_hash = _hasher.hash(secrets.token_urlsafe(32))
+_local_key = secrets.token_urlsafe(48)
+
+ISSUER = "reviewpulse-vn"
+AUDIENCE = "reviewpulse-api"
+TOKEN_LIFETIME = 60 * 60
+OTP_LIFETIME = 10 * 60
+EXT_CODE_LIFETIME = 3 * 60
+PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+EXTENSION_ROUTES = {
+    ("GET", "/api/auth/me"), ("POST", "/api/auth/logout"),
+    ("GET", "/api/quota"), ("POST", "/api/analyze/extension"),
+}
+_email_adapter = TypeAdapter(EmailStr)
+
+
+def signing_key() -> str:
+    key = os.getenv("JWT_SECRET_KEY", "").strip()
+    if not key and not is_production_env():
+        return _local_key
+    if len(key.encode()) < 32:
+        raise RuntimeError("Cần đặt JWT_SECRET_KEY ngẫu nhiên, tối thiểu 32 byte.")
+    return key
+
+
+def _hash_verification_code(scope: str, raw_code: str) -> str:
+    payload = f"{scope}:{raw_code.strip()}".encode("utf-8")
+    return hmac.digest(signing_key().encode("utf-8"), payload, "sha256").hex()
+
+
+def _validate_password_policy(password: str) -> None:
+    if not 12 <= len(password) <= 128 or not password.strip():
+        raise HTTPException(
+            422,
+            "Mật khẩu cần từ 12 đến 128 ký tự và không được chỉ gồm khoảng trắng.",
+        )
+
+
+def verify_google_id_token(credential: str, client_id: str) -> dict[str, object]:
+    """Cryptographically verify a Google Identity Services ID token against GOOGLE_CLIENT_ID."""
+    from google.auth.transport import requests as google_requests
+    from google.oauth2 import id_token as google_id_token
+
+    return google_id_token.verify_oauth2_token(
+        credential,
+        partial(google_requests.Request(), timeout=8),
+        audience=client_id,
+    )
+
+
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: EmailStr
+    password: SecretStr
+    for_extension: bool = False
+
+
+class RegisterCredentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: EmailStr
+    password: SecretStr
+    otp_code: str = ""
+
+
+class GoogleLoginInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    credential: SecretStr
+
+
+class SendOtpInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: EmailStr
+    purpose: Literal["register", "reset"]
+
+
+class SendOtpResponse(BaseModel):
+    sent: bool = True
+    delivery: Literal["email"] = "email"
+    expires_in: int = OTP_LIFETIME
+    message: str
+
+
+class ResetPasswordInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: EmailStr
+    otp_code: str
+    new_password: SecretStr
+
+
+class ExtensionPairCodeResponse(BaseModel):
+    code: str
+    expires_in: int
+
+
+class ExtensionExchangeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: SecretStr
+
+
+class AuthProvidersResponse(BaseModel):
+    google_enabled: bool
+    google_client_id: str
+    smtp_configured: bool
+    require_signup_otp: bool
+    email_delivery_enabled: bool
+    email_signup_enabled: bool
+    signup_by_invitation: bool
+    registration_open: bool = True
+
+
+class Shop(BaseModel):
+    id: str
+    email: str
+    role: Literal["user", "admin"] = "user"
+    plan: Literal["free", "pro", "business"] = "free"
+    plan_expires_at: int = 0
+
+
+class AuthSession(Shop):
+    jti: str
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_at: int
+    user: Shop
+
+
+def _issue_token_for_user(
+    user: dict[str, object], *, extension: bool = False, signed_in: bool = False,
+) -> TokenResponse:
+    user_id = str(user["id"])
+    email = str(user["email"])
+    if not user.get("is_active"):
+        raise HTTPException(403, "Tài khoản này đã bị tạm khóa.")
+    role = "admin" if signed_in and not extension and user.get("role") == "admin" else "user"
+    raw_plan = str(user.get("plan") or "free")
+    plan: Literal["free", "pro", "business"] = (
+        raw_plan if raw_plan in ("free", "pro", "business") else "free"  # type: ignore[assignment]
+    )
+    plan_expires_at = int(user.get("plan_expires_at") or 0)
+
+    now = int(time.time())
+    expires_at = now + TOKEN_LIFETIME
+    jti = secrets.token_urlsafe(24)
+    token = jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "sub": user_id,
+            "jti": jti,
+            "iat": now,
+            "exp": expires_at,
+            "scope": "extension" if extension else "dashboard",
+            "owner": role == "admin",
+        },
+        signing_key(),
+        algorithm="HS256",
+    )
+    if not storage.start_auth_session(user_id, jti, expires_at, str(user["password_hash"])):
+        raise _unauthorized()
+    return TokenResponse(
+        access_token=token,
+        expires_at=expires_at,
+        user=Shop(
+            id=user_id,
+            email=email,
+            role=role,
+            plan=plan,
+            plan_expires_at=plan_expires_at,
+        ),
+    )
+
+
+def _unauthorized() -> HTTPException:
+    return HTTPException(
+        401,
+        "Vui lòng đăng nhập lại.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def current_shop(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> AuthSession:
+    if not credentials:
+        raise _unauthorized()
+    try:
+        claims = jwt.decode(
+            credentials.credentials,
+            signing_key(),
+            algorithms=["HS256"],
+            issuer=ISSUER,
+            audience=AUDIENCE,
+            options={"require": ["exp", "iat", "sub", "jti", "iss", "aud", "scope"]},
+        )
+    except jwt.InvalidTokenError:
+        raise _unauthorized() from None
+    if claims["scope"] not in ("extension", "dashboard"):
+        raise _unauthorized()
+    path = request.scope["path"].removeprefix(request.scope.get("root_path", ""))
+    if claims["scope"] == "extension" and (request.method, path) not in EXTENSION_ROUTES:
+        raise HTTPException(403, "Phiên tiện ích không có quyền thực hiện thao tác này.")
+    user = storage.session_user(claims["sub"], claims["jti"])
+    if not user:
+        raise _unauthorized()
+    owner = claims["scope"] == "dashboard" and claims.get("owner") is True and user["role"] == "admin"
+    return AuthSession(
+        id=str(user["id"]),
+        email=str(user["email"]),
+        role="admin" if owner else "user",
+        plan=user["plan"],
+        plan_expires_at=int(user.get("plan_expires_at") or 0),
+        jti=claims["jti"],
+    )
+
+
+CurrentShop = Annotated[AuthSession, Depends(current_shop)]
+
+
+def current_admin(shop: CurrentShop) -> AuthSession:
+    if shop.role != "admin":
+        raise HTTPException(403, "Chức năng này chỉ dành cho Quản trị viên hệ thống.")
+    return shop
+
+
+CurrentAdmin = Annotated[AuthSession, Depends(current_admin)]
+
+
+@router.get("/providers", response_model=AuthProvidersResponse)
+def auth_providers() -> AuthProvidersResponse:
+    client_id = get_google_client_id()
+    email_delivery = is_email_delivery_enabled()
+    otp_required = is_signup_otp_required()
+    reg_open = storage.is_registration_open()
+    return AuthProvidersResponse(
+        google_enabled=bool(client_id),
+        google_client_id=client_id,
+        smtp_configured=is_smtp_configured(),
+        require_signup_otp=otp_required,
+        email_delivery_enabled=email_delivery,
+        email_signup_enabled=reg_open and (email_delivery or not otp_required),
+        signup_by_invitation=bool(signup_allowed_emails()),
+        registration_open=reg_open,
+    )
+
+
+def _signup_permitted(email: str) -> bool:
+    if not storage.is_registration_open():
+        return False
+    allowed = signup_allowed_emails()
+    return not allowed or email in allowed
+
+
+def _require_email_signup(email: str) -> None:
+    if not storage.is_registration_open():
+        raise HTTPException(403, "Hệ thống đang tạm khóa đăng ký tài khoản mới.")
+    if not _signup_permitted(email):
+        raise HTTPException(403, "Đăng ký hiện chỉ dành cho địa chỉ email được mời.")
+    if is_signup_otp_required() and not is_email_delivery_enabled():
+        raise HTTPException(503, "Đăng ký qua email hiện chưa khả dụng.")
+
+
+def _deliver_code(
+    email: str, purpose: Literal["register", "reset"], user_id: str = "",
+) -> None:
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    kind = f"{purpose}_otp"
+    digest = _hash_verification_code(f"{kind}:{email}", code)
+    storage.store_verification_code(kind, email, digest, int(time.time()) + OTP_LIFETIME, user_id)
+    try:
+        send_otp_email(email, code, purpose)
+    except HTTPException:
+        storage.revoke_otp_code(kind, email, digest)
+        if purpose != "reset":
+            raise
+
+
+@router.post("/send-otp", response_model=SendOtpResponse)
+def send_otp(data: SendOtpInput, background_tasks: BackgroundTasks) -> SendOtpResponse:
+    email = data.email.casefold()
+    if data.purpose == "register":
+        _require_email_signup(email)
+    if not is_email_delivery_enabled():
+        raise HTTPException(503, "Dịch vụ gửi mã qua email chưa sẵn sàng.")
+
+    # Per-address throttling supplements the IP limit, including requests for unknown emails.
+    now = int(time.time())
+    end = now - now % 3600 + 3600
+    subject = _hash_verification_code("otp_mail", email)
+    if not storage.reserve_usage("otp_mail", subject, now, end, 5):
+        raise HTTPException(429, "Đã đạt giới hạn gửi thư. Vui lòng thử lại sau.",
+                            headers={"Retry-After": str(end - now)})
+    user = storage.find_user(email)
+    if data.purpose == "reset":
+        # Return the same public response regardless of existence, lock state or delivery result.
+        if user and user["is_active"] and user["allow_password_reset"]:
+            background_tasks.add_task(_deliver_code, email, "reset", user["id"])
+        return SendOtpResponse(message=(
+            "Nếu địa chỉ này hỗ trợ đặt lại mật khẩu, bạn sẽ nhận được mã khôi phục "
+            "có hiệu lực 10 phút. Nếu đã đăng ký với Google, hãy đăng nhập bằng Google."
+        ))
+
+    if user:
+        raise HTTPException(409, "Email đã được đăng ký. Vui lòng đăng nhập.")
+    _deliver_code(email, "register")
+    return SendOtpResponse(message="Mã xác thực đã được gửi qua email, có hiệu lực 10 phút.")
+
+
+@router.post("/register", status_code=201)
+def register(data: RegisterCredentials) -> TokenResponse:
+    email = data.email.casefold()
+    _require_email_signup(email)
+    password = data.password.get_secret_value()
+    _validate_password_policy(password)
+
+    otp_clean = re.sub(r"\s+", "", data.otp_code or "")
+    if is_signup_otp_required() or otp_clean:
+        if not re.fullmatch(r"\d{6}", otp_clean):
+            raise HTTPException(
+                400,
+                "Vui lòng nhập mã xác thực OTP 6 chữ số đã gửi tới email của bạn.",
+            )
+        expected_hash = _hash_verification_code(f"register_otp:{email}", otp_clean)
+        if not storage.consume_otp_code("register_otp", email, expected_hash):
+            raise HTTPException(
+                400,
+                "Mã xác thực OTP không đúng, đã quá số lần thử hoặc đã hết hạn.",
+            )
+
+    with _hash_slots:
+        password_hash = _hasher.hash(password)
+    created = storage.create_user(email, password_hash)
+    if not created:
+        raise HTTPException(409, "Email đã được đăng ký. Vui lòng đăng nhập.")
+    return _issue_token_for_user(created)
+
+
+@router.post("/login")
+def login(data: Credentials) -> TokenResponse:
+    user = storage.find_user(data.email.casefold())
+    password = data.password.get_secret_value()
+    invalid = HTTPException(401, "Email hoặc mật khẩu không đúng.")
+    if len(password) > 128:
+        raise invalid
+    stored_hash = (
+        str(user["password_hash"])
+        if (user and str(user.get("password_hash", "")).startswith("$argon2"))
+        else _dummy_hash
+    )
+    try:
+        with _hash_slots:
+            _hasher.verify(stored_hash, password)
+    except (VerificationError, InvalidHashError):
+        raise invalid from None
+    if not user or not str(user.get("password_hash", "")).startswith("$argon2"):
+        raise invalid
+    if not user.get("is_active", True):
+        raise HTTPException(403, "Tài khoản này đã bị tạm khóa. Vui lòng liên hệ Quản trị viên.")
+    return _issue_token_for_user(user, extension=data.for_extension, signed_in=True)
+
+
+@router.post("/google", response_model=TokenResponse)
+def google_login(data: GoogleLoginInput) -> TokenResponse:
+    client_id = get_google_client_id()
+    if not client_id:
+        raise HTTPException(
+            503,
+            "Máy chủ chưa cấu hình GOOGLE_CLIENT_ID cho tính năng Đăng nhập bằng Google.",
+        )
+    raw_token = data.credential.get_secret_value().strip()
+    if not raw_token or len(raw_token) > 16384:
+        raise HTTPException(401, "Không nhận được mã xác thực từ Google.")
+
+    try:
+        claims = verify_google_id_token(raw_token, client_id)
+    except Exception:
+        raise HTTPException(
+            401,
+            "Xác thực Google không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.",
+        ) from None
+
+    issuer = str(claims.get("iss", ""))
+    try:
+        email = _email_adapter.validate_python(claims.get("email")).casefold()
+    except ValidationError:
+        raise HTTPException(401, "Địa chỉ email Google không hợp lệ.") from None
+    subject = claims.get("sub")
+    hosted = claims.get("hd")
+    if (
+        issuer not in ("accounts.google.com", "https://accounts.google.com")
+        or claims.get("aud") != client_id
+        or not isinstance(subject, str) or not subject.strip() or len(subject) > 255
+        or claims.get("email_verified") is not True
+        or not (email.endswith("@gmail.com") or (isinstance(hosted, str) and hosted.strip()))
+    ):
+        raise HTTPException(
+            401,
+            "Hãy dùng Gmail hoặc Google Workspace đã xác minh, hoặc đăng nhập bằng email.",
+        )
+
+    allowed = _signup_permitted(email)
+    user = storage.find_or_create_oauth_user(email, subject, allow_signup=allowed)
+    if not user:
+        if not storage.is_registration_open():
+            raise HTTPException(403, "Hệ thống đang tạm khóa đăng ký tài khoản mới.")
+        if not allowed:
+            raise HTTPException(403, "Đăng ký hiện chỉ dành cho địa chỉ email được mời.")
+        raise HTTPException(409, "Email đã có tài khoản khác. Hãy thử đăng nhập bằng mật khẩu hoặc chọn Quên mật khẩu.")
+    if not user.get("is_active", True):
+        raise HTTPException(403, "Tài khoản này đã bị tạm khóa. Vui lòng liên hệ Quản trị viên.")
+    return _issue_token_for_user(user, signed_in=True)
+
+
+@router.post("/reset-password", response_model=TokenResponse)
+def reset_password(data: ResetPasswordInput) -> TokenResponse:
+    email = data.email.casefold()
+    new_password = data.new_password.get_secret_value()
+    _validate_password_policy(new_password)
+
+    otp_clean = re.sub(r"\s+", "", data.otp_code or "")
+    if not re.fullmatch(r"\d{6}", otp_clean):
+        raise HTTPException(400, "Mã xác thực OTP phải gồm đúng 6 chữ số.")
+
+    expected_hash = _hash_verification_code(f"reset_otp:{email}", otp_clean)
+    if not storage.consume_otp_code("reset_otp", email, expected_hash):
+        raise HTTPException(
+            400,
+            "Mã xác thực OTP không đúng, đã quá số lần thử hoặc đã hết hạn.",
+        )
+
+    with _hash_slots:
+        password_hash = _hasher.hash(new_password)
+    updated = storage.update_user_password(email, password_hash)
+    if not updated:
+        raise HTTPException(400, "Không thể đặt lại mật khẩu cho địa chỉ email này.")
+    if not updated.get("is_active", True):
+        raise HTTPException(403, "Tài khoản này đã bị tạm khóa. Vui lòng liên hệ Quản trị viên.")
+    return _issue_token_for_user(updated)
+
+
+@router.post("/extension-code", response_model=ExtensionPairCodeResponse)
+def create_extension_pair_code(shop: CurrentShop) -> ExtensionPairCodeResponse:
+    raw = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
+    formatted = f"{raw[:4]}-{raw[4:]}"
+    code_hash = _hash_verification_code("ext_pair", raw)
+    expires_at = int(time.time()) + EXT_CODE_LIFETIME
+    storage.store_verification_code(
+        "ext_pair",
+        code_hash,
+        code_hash,
+        expires_at,
+        user_id=shop.id,
+    )
+    return ExtensionPairCodeResponse(code=formatted, expires_in=EXT_CODE_LIFETIME)
+
+
+@router.post("/extension-exchange", response_model=TokenResponse)
+def exchange_extension_pair_code(data: ExtensionExchangeInput) -> TokenResponse:
+    normalized = re.sub(r"[^A-Z0-9]", "", data.code.get_secret_value().upper())
+    if len(normalized) != 8:
+        raise HTTPException(401, "Mã kết nối Extension phải gồm 8 ký tự (ví dụ: ABCD-2345).")
+    code_hash = _hash_verification_code("ext_pair", normalized)
+    user = storage.consume_extension_pair_code(code_hash)
+    if not user:
+        raise HTTPException(401, "Mã kết nối Extension không đúng, đã dùng hoặc đã hết hạn.")
+    return _issue_token_for_user(user, extension=True)
+
+
+@router.get("/me", response_model=Shop)
+def me(shop: CurrentShop) -> Shop:
+    return Shop(
+        id=shop.id,
+        email=shop.email,
+        role=shop.role,
+        plan=shop.plan,
+        plan_expires_at=shop.plan_expires_at,
+    )
+
+
+@router.post("/logout", status_code=204)
+def logout(shop: CurrentShop) -> Response:
+    storage.end_auth_session(shop.id, shop.jti)
+    return Response(status_code=204)
