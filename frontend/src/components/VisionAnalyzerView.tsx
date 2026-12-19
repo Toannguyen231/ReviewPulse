@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { analyzeVisionImages } from '../api';
 import type { VisionAnalyzeResponse } from '../types';
+import { useUiFeedback } from './UiFeedback';
 
 interface StagedImage {
   id: string;
@@ -26,6 +27,7 @@ const SEVERITY_BADGE: Record<string, string> = {
 const MAX_IMAGES = 6;
 
 export function VisionAnalyzerView() {
+  const { toast } = useUiFeedback();
   const [staged, setStaged] = useState<StagedImage[]>([]);
   const [reviewComments, setReviewComments] = useState('');
   const [loading, setLoading] = useState(false);
@@ -87,11 +89,12 @@ export function VisionAnalyzerView() {
       if (imageFiles.length > 0) {
         e.preventDefault();
         appendFiles(imageFiles);
+        toast.info(`Đã dán ${imageFiles.length} ảnh từ khay nhớ tạm`);
       }
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [appendFiles]);
+  }, [appendFiles, toast]);
 
   const stagedRef = useRef<StagedImage[]>([]);
   stagedRef.current = staged;
@@ -125,8 +128,11 @@ export function VisionAnalyzerView() {
       }
       const res = await analyzeVisionImages(form);
       setVisionResult(res);
+      toast.success('Đã hoàn tất soi ảnh đánh giá!', `Đã kiểm tra ${res.findings.length} hình ảnh.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lỗi khi phân tích ảnh review.');
+      const msg = err instanceof Error ? err.message : 'Lỗi khi phân tích ảnh review.';
+      setError(msg);
+      toast.error('Không thể phân tích ảnh', msg);
     } finally {
       setLoading(false);
     }
@@ -142,7 +148,7 @@ export function VisionAnalyzerView() {
             </span>
             <div>
               <h2 className="text-sm font-bold text-slate-900 sm:text-base">
-                Phân tích ảnh review thực tế bằng Gemini AI
+                Phân tích ảnh review thực tế bằng Gemini
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
                 Nhận diện trực tiếp lỗi hộp móp, bung đường chỉ, lem màu, lệch form từ hình ảnh khách hàng đăng kèm đánh giá 1-2 sao.

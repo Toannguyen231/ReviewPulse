@@ -15,6 +15,7 @@ import {
 import { requestListingRewrite } from '../api';
 import type { AnalysisResult, ListingRewriteResponse } from '../types';
 import { buildCskhTemplates, computeHealthScore } from '../utils/analytics';
+import { useUiFeedback } from './UiFeedback';
 
 interface OptimizerViewProps {
   result: AnalysisResult | null;
@@ -22,6 +23,7 @@ interface OptimizerViewProps {
 }
 
 export function OptimizerView({ result, onGoIngest }: OptimizerViewProps) {
+  const { toast } = useUiFeedback();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [platform, setPlatform] = useState<'Shopee' | 'TikTok Shop'>('Shopee');
   const [productTitle, setProductTitle] = useState(result?.product_title || '');
@@ -40,9 +42,10 @@ export function OptimizerView({ result, onGoIngest }: OptimizerViewProps) {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
+      toast.success('Đã sao chép nội dung vào khay nhớ tạm');
       setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } catch {
-      // Fallback ignored
+      toast.warning('Không thể tự động sao chép', 'Bạn hãy bôi đen và sao chép thủ công.');
     }
   };
 
@@ -59,10 +62,14 @@ export function OptimizerView({ result, onGoIngest }: OptimizerViewProps) {
         top_praise_points: result ? result.praise_points.slice(0, 3).map((p) => p.category) : [],
       });
       setRewriteRes(resp);
-    } catch (err) {
-      setRewriteError(
-        err instanceof Error ? err.message : 'Không thể viết lại mô tả sản phẩm.',
+      toast.success(
+        'Đã tạo bản mô tả chuẩn SEO mới!',
+        `Điểm tối ưu tăng từ ${resp.rewrite.before_score} lên ${resp.rewrite.after_score}/100.`,
       );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không thể viết lại mô tả sản phẩm.';
+      setRewriteError(msg);
+      toast.error('Không thể viết lại mô tả', msg);
     } finally {
       setRewriting(false);
     }

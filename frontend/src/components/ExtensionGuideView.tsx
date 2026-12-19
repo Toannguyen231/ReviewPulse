@@ -10,8 +10,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { createExtensionPairCode } from '../api';
+import { useUiFeedback } from './UiFeedback';
 
 export function ExtensionGuideView() {
+  const { toast } = useUiFeedback();
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -24,10 +26,11 @@ export function ExtensionGuideView() {
     try {
       const res = await createExtensionPairCode();
       setPairCode(res.code);
+      toast.success('Đã tạo mã kết nối 1 lần', `Mã ${res.code} có hiệu lực trong 3 phút.`);
     } catch (err) {
-      setPairError(
-        err instanceof Error ? err.message : 'Không thể tạo mã kết nối Extension.',
-      );
+      const msg = err instanceof Error ? err.message : 'Không thể tạo mã kết nối Extension.';
+      setPairError(msg);
+      toast.error('Không thể tạo mã kết nối', msg);
     } finally {
       setGenerating(false);
     }
@@ -38,9 +41,10 @@ export function ExtensionGuideView() {
     try {
       await navigator.clipboard.writeText(pairCode);
       setCopied(true);
+      toast.success('Đã sao chép mã kết nối Extension', pairCode);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard fallback ignored
+      toast.warning('Không thể tự động sao chép', pairCode);
     }
   };
 

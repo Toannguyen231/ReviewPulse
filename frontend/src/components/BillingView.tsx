@@ -1,16 +1,23 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  ArrowRight,
+  Building2,
   CalendarDays,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   CreditCard,
   Gift,
   Landmark,
+  Layers,
   Loader2,
   RefreshCw,
+  ShieldCheck,
+  Sparkles,
   Tag,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   createUpgradeOrder,
@@ -26,76 +33,190 @@ import type {
   PromoPreviewResponse,
 } from '../types';
 import { currency, errorText, localTime, orderState, planName } from '../utils/billing';
+import { type ConfirmDetailRow, useUiFeedback } from './UiFeedback';
 
 const plans: PlanId[] = ['free', 'pro', 'business'];
+const cycleOptions = [1, 3, 6, 12] as const;
+
+const PLAN_PRESENTATION: Record<
+  PlanId,
+  {
+    tagline: string;
+    audience: string;
+    featured?: boolean;
+    badge?: string;
+    icon: typeof Layers;
+    iconStyle: string;
+  }
+> = {
+  free: {
+    tagline: 'Khởi đầu & Trải nghiệm',
+    audience: 'Phù hợp shop mới bắt đầu kiểm tra chất lượng đánh giá sản phẩm lẻ.',
+    icon: Layers,
+    iconStyle: 'bg-slate-100 text-slate-700',
+  },
+  pro: {
+    tagline: 'Tối ưu Chuyển đổi Gian hàng',
+    audience: 'Phù hợp chủ shop Shopee / TikTok Shop có 10–50 mã hàng cần theo dõi đối thủ.',
+    featured: true,
+    badge: 'Phổ biến nhất',
+    icon: Zap,
+    iconStyle: 'bg-blue-100 text-[var(--color-primary)]',
+  },
+  business: {
+    tagline: 'Vận hành Chuỗi & Agency',
+    audience: 'Phù hợp đội ngũ quản lý đa gian hàng, xưởng sỉ nghiên cứu ngách số lượng lớn.',
+    badge: 'Hiệu suất tối đa',
+    icon: Building2,
+    iconStyle: 'bg-amber-100 text-amber-800',
+  },
+};
 
 function TransferInstructions({ order }: { order: BillingOrderItem }) {
-  const [feedback, setFeedback] = useState('');
-  async function copy(label: string, value: string) {
+  const { toast } = useUiFeedback();
+  const [copiedField, setCopiedField] = useState('');
+
+  async function copy(fieldKey: string, label: string, value: string) {
     try {
       await navigator.clipboard.writeText(value);
-      setFeedback('Đã sao chép ' + label.toLowerCase() + '.');
+      setCopiedField(fieldKey);
+      toast.success(`Đã sao chép ${label.toLowerCase()}`, value);
+      window.setTimeout(() => {
+        setCopiedField((prev) => (prev === fieldKey ? '' : prev));
+      }, 2000);
     } catch {
-      setFeedback('Hãy chọn và sao chép nội dung thủ công.');
+      toast.warning('Không thể tự động sao chép', 'Bạn hãy bôi đen và sao chép trực tiếp trên màn hình.');
     }
   }
 
-  const rows: Array<[string, string, string?]> = [
-    ['Ngân hàng', order.bank_id],
-    ['Chủ tài khoản', order.account_name],
-    ['Số tài khoản', order.account_no, order.account_no],
-    ['Số tiền cần chuyển', currency(order.amount_vnd), String(order.amount_vnd)],
-    ['Nội dung chuyển khoản', order.order_code, order.order_code],
+  const rows: Array<{ key: string; label: string; value: string; toCopy?: string; highlight?: boolean }> = [
+    { key: 'bank', label: 'Ngân hàng thụ hưởng', value: order.bank_id },
+    { key: 'name', label: 'Chủ tài khoản', value: order.account_name },
+    { key: 'acc', label: 'Số tài khoản', value: order.account_no, toCopy: order.account_no },
+    {
+      key: 'amt',
+      label: 'Số tiền chính xác',
+      value: currency(order.amount_vnd),
+      toCopy: String(order.amount_vnd),
+      highlight: true,
+    },
+    {
+      key: 'code',
+      label: 'Nội dung chuyển khoản (bắt buộc)',
+      value: order.order_code,
+      toCopy: order.order_code,
+      highlight: true,
+    },
   ];
 
   return (
-    <section className="rounded-xl border border-blue-200 bg-white p-5 shadow-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Landmark className="size-5 text-blue-800" aria-hidden="true" />
-          <h2 className="font-bold">Chuyển khoản để kích hoạt {planName[order.target_plan]}</h2>
+    <section className="overflow-hidden rounded-2xl border border-blue-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 bg-gradient-to-r from-blue-50/90 via-white to-blue-50/50 px-5 py-4">
+        <div className="flex items-center gap-3">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--color-primary)] text-white shadow-xs">
+            <Landmark className="size-5" aria-hidden="true" />
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-bold text-slate-900 sm:text-base">
+                Hướng dẫn chuyển khoản kích hoạt gói {planName[order.target_plan]}
+              </h2>
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
+                <Clock size={12} aria-hidden="true" /> Đang chờ đối soát
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Mã đơn <strong className="font-mono-num text-slate-900">{order.order_code}</strong> · Chu kỳ{' '}
+              {order.months} tháng
+            </p>
+          </div>
         </div>
+
         {order.promo_code && (order.discount_vnd ?? 0) > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
             <Tag size={13} aria-hidden="true" />
             Đã áp mã {order.promo_code} (-{currency(order.discount_vnd ?? 0)})
           </span>
         )}
       </div>
-      <div className="mt-4 grid gap-5 lg:grid-cols-[1.4fr_1fr]">
-        <dl className="divide-y divide-slate-200 rounded-xl bg-slate-50 px-4 text-sm">
-          {rows.map(([label, value, toCopy]) => (
-            <div key={label} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
-              <dt className="text-xs text-slate-600">{label}</dt>
-              <dd className="flex min-w-0 items-center gap-2">
-                <span className="font-mono-num select-all break-all font-semibold text-slate-900">{value}</span>
-                {toCopy && (
-                  <button
-                    type="button"
-                    aria-label={`Sao chép ${label.toLowerCase()}`}
-                    onClick={() => copy(label, toCopy)}
-                    className="cursor-pointer rounded-md border border-slate-200 bg-white p-2 text-blue-800 hover:bg-blue-50"
+
+      {/* 3-Step Visual Progress Bar */}
+      <div className="grid grid-cols-1 gap-2 border-b border-slate-100 bg-slate-50/70 px-5 py-3 text-xs sm:grid-cols-3">
+        {[
+          { step: '01', text: 'Mở ứng dụng Ngân hàng trên điện thoại' },
+          { step: '02', text: 'Sao chép chính xác Số tài khoản, Số tiền & Mã đơn' },
+          { step: '03', text: 'Hệ thống đối soát & tự động mở khóa hạn mức' },
+        ].map((s) => (
+          <div key={s.step} className="flex items-center gap-2 text-slate-700">
+            <span className="font-mono-num inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-blue-100 text-[11px] font-bold text-[var(--color-primary)]">
+              {s.step}
+            </span>
+            <span className="font-medium">{s.text}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid gap-5 p-5 lg:grid-cols-[1.45fr_1fr]">
+        <dl className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 bg-slate-50/80 px-4 text-sm">
+          {rows.map((row) => {
+            const isCopied = copiedField === row.key;
+            return (
+              <div
+                key={row.key}
+                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-3"
+              >
+                <dt className="text-xs font-medium text-slate-600">{row.label}</dt>
+                <dd className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`font-mono-num select-all break-all font-bold ${
+                      row.highlight ? 'text-base text-[var(--color-primary)]' : 'text-slate-900'
+                    }`}
                   >
-                    <Copy size={15} aria-hidden="true" />
-                  </button>
-                )}
-              </dd>
-            </div>
-          ))}
+                    {row.value}
+                  </span>
+                  {row.toCopy && (
+                    <button
+                      type="button"
+                      aria-label={`Sao chép ${row.label.toLowerCase()}`}
+                      onClick={() => copy(row.key, row.label, row.toCopy!)}
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                        isCopied
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                          : 'border-slate-200 bg-white text-blue-800 hover:bg-blue-50'
+                      }`}
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check size={13} aria-hidden="true" />
+                          <span>Đã chép</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={13} aria-hidden="true" />
+                          <span>Chép</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </dd>
+              </div>
+            );
+          })}
         </dl>
-        <div className="text-sm leading-6 text-slate-700">
-          <p className="mb-2 font-semibold text-slate-900">
-            Đơn {order.order_code} · {order.months} tháng
-          </p>
-          <p>
-            Kiểm tra đúng người nhận trong ứng dụng ngân hàng. Chuyển đủ số tiền, ghi chính xác mã đơn và lưu biên nhận.
-          </p>
-          <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-900">
-            Nếu đã chuyển khoản, hãy chờ quản trị viên đối soát. Không chuyển lần hai.
-            Để hủy đơn chưa thanh toán, liên hệ quản trị viên và cung cấp mã đơn.
-          </p>
-          <p role="status" className="mt-2 text-xs font-semibold text-blue-800">
-            {feedback}
+
+        <div className="flex flex-col justify-between rounded-xl border border-slate-200/80 bg-white p-4 text-xs leading-relaxed text-slate-700 sm:text-sm">
+          <div className="space-y-2">
+            <p className="flex items-center gap-1.5 font-bold text-slate-900">
+              <ShieldCheck className="size-4 text-emerald-700" aria-hidden="true" />
+              Lưu ý để kích hoạt nhanh nhất
+            </p>
+            <p>
+              Kiểm tra đúng tên chủ tài khoản nhận tiền trước khi xác nhận. Nội dung chuyển khoản cần ghi chính xác mã{' '}
+              <strong className="font-mono-num text-slate-900">{order.order_code}</strong> để đối soát không bị trễ.
+            </p>
+          </div>
+          <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950">
+            Nếu bạn đã hoàn tất chuyển khoản, vui lòng chờ Quản trị viên xác nhận (trang này sẽ tự cập nhật khi bạn quay lại). Không chuyển khoản lặp lại lần hai.
           </p>
         </div>
       </div>
@@ -104,47 +225,58 @@ function TransferInstructions({ order }: { order: BillingOrderItem }) {
 }
 
 export function BillingView() {
+  const { confirm, toast } = useUiFeedback();
   const [data, setData] = useState<BillingOverviewResponse | null>(null);
-  const [months, setMonths] = useState(1);
+  const [months, setMonths] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const [promoInput, setPromoInput] = useState('');
   const [applyingPromo, setApplyingPromo] = useState(false);
   const [activeVoucher, setActiveVoucher] = useState<PromoPreviewResponse | null>(null);
-  const [promoSuccess, setPromoSuccess] = useState('');
   const requestId = useRef(0);
 
-  const refresh = useCallback(async () => {
-    const id = ++requestId.current;
-    setLoading(true);
-    setError('');
-    try {
-      const fresh = await fetchBillingOverview();
-      if (id !== requestId.current) return;
-      setData(fresh);
-      window.dispatchEvent(new Event(quotaChanged));
-    } catch (err) {
-      if (id !== requestId.current) return;
-      setData(null);
-      setError(errorText(err));
-    } finally {
-      if (id === requestId.current) setLoading(false);
-    }
-  }, []);
+  const refresh = useCallback(
+    async (notifyUser = false) => {
+      const id = ++requestId.current;
+      setLoading(true);
+      setError('');
+      try {
+        const fresh = await fetchBillingOverview();
+        if (id !== requestId.current) return;
+        setData(fresh);
+        window.dispatchEvent(new Event(quotaChanged));
+        if (notifyUser) {
+          toast.info('Đã đồng bộ trạng thái mới nhất', `Gói hiện tại: ${planName[fresh.current_plan]}`);
+        }
+      } catch (err) {
+        if (id !== requestId.current) return;
+        const msg = errorText(err);
+        setData(null);
+        setError(msg);
+        if (notifyUser) toast.error('Không thể tải trạng thái gói', msg);
+      } finally {
+        if (id === requestId.current) setLoading(false);
+      }
+    },
+    [toast],
+  );
 
   useEffect(() => {
-    void refresh();
+    void refresh(false);
     return () => {
       requestId.current++;
     };
   }, [refresh]);
 
-  const pending = data?.orders.find((order) => order.status === 'pending');
+  const pending = data?.orders.find((orderItem) => orderItem.status === 'pending');
   useEffect(() => {
     if (!pending || creating) return;
-    window.addEventListener('focus', refresh);
-    return () => window.removeEventListener('focus', refresh);
+    const onFocus = () => {
+      void refresh(false);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [pending, creating, refresh]);
 
   async function handleApplyPromo(event: FormEvent<HTMLFormElement>) {
@@ -153,23 +285,31 @@ export function BillingView() {
     if (!cleaned || applyingPromo || creating) return;
     setApplyingPromo(true);
     setError('');
-    setPromoSuccess('');
     try {
       const preview = await previewPromoCode(cleaned);
       if (preview.kind === 'gift_plan') {
         const planLabel = preview.target_plan === 'business' ? 'Business' : 'Pro';
-        if (
-          !window.confirm(
-            `Kích hoạt ngay Giftcode ${preview.code} để nhận ${preview.duration_days} ngày sử dụng gói ${planLabel}?`,
-          )
-        ) {
-          return;
-        }
+        const accepted = await confirm({
+          tone: 'success',
+          title: `Kích hoạt Giftcode ${preview.code}`,
+          description:
+            'Mã quà tặng hợp lệ! Xác nhận để nâng cấp hạn mức AI cho tài khoản shop của bạn ngay lập tức.',
+          details: [
+            { label: 'Mã kích hoạt', value: preview.code, mono: true },
+            { label: 'Gói mở khóa', value: `Gói ${planLabel}` },
+            { label: 'Thời hạn cộng thêm', value: `${preview.duration_days} ngày`, mono: true },
+            { label: 'Chi phí thanh toán', value: '0 đ (Miễn phí)', mono: true, highlight: true },
+          ],
+          confirmLabel: `Kích hoạt gói ${planLabel} ngay`,
+          cancelLabel: 'Để sau',
+        });
+        if (!accepted) return;
+
         const redeemed = await redeemGiftCode(preview.code);
         setPromoInput('');
         setActiveVoucher(null);
-        setPromoSuccess(redeemed.message);
-        await refresh();
+        toast.success('Kích hoạt Giftcode thành công!', redeemed.message);
+        await refresh(false);
       } else {
         setActiveVoucher(preview);
         const scopeLabel =
@@ -178,12 +318,14 @@ export function BillingView() {
             : preview.target_plan === 'business'
               ? 'Business'
               : 'Pro';
-        setPromoSuccess(
-          `Đã áp dụng mã ${preview.code}: giảm ${preview.discount_pct}% cho gói ${scopeLabel}. Chọn gói bên dưới để tạo đơn.`,
+        toast.success(
+          `Đã áp dụng mã giảm ${preview.discount_pct}% (${preview.code})`,
+          `Áp dụng cho gói ${scopeLabel}. Giá ưu đãi đã được cập nhật trực tiếp bên dưới.`,
         );
       }
     } catch (err) {
-      setError(errorText(err));
+      const msg = errorText(err);
+      toast.error('Không thể áp dụng mã ưu đãi', msg);
     } finally {
       setApplyingPromo(false);
     }
@@ -209,18 +351,50 @@ export function BillingView() {
     };
   }
 
-  async function order(target: 'pro' | 'business', amount: number, promoCode: string) {
+  async function order(target: 'pro' | 'business', amount: number, promoCode: string, discountVnd: number) {
     if (pending || !data?.checkout_available || creating || loading) return;
-    const promoNote = promoCode ? ` (đã áp dụng mã ${promoCode})` : '';
-    if (
-      !window.confirm(
-        `Tạo đơn ${planName[target]} cho ${months * data.term_days} ngày${promoNote}, tổng cộng ${currency(amount)}? Bạn sẽ tự chuyển khoản sau khi tạo đơn.`,
-      )
-    )
-      return;
+    const cap = data.plans[target];
+    const details: ConfirmDetailRow[] = [
+      { label: 'Gói dịch vụ', value: `Gói ${planName[target]}` },
+      {
+        label: 'Thời hạn đăng ký',
+        value: `${months} tháng (${months * data.term_days} ngày)`,
+        mono: true,
+      },
+      {
+        label: 'Hạn mức mỗi ngày',
+        value: `${cap.analysis} báo cáo · ${cap.tools} lượt Vision & Viết lại`,
+      },
+    ];
+    if (promoCode && discountVnd > 0) {
+      details.push({
+        label: `Mã ưu đãi (${promoCode})`,
+        value: `-${currency(discountVnd)}`,
+        mono: true,
+      });
+    }
+    details.push({
+      label: 'Tổng tiền chuyển khoản',
+      value: currency(amount),
+      mono: true,
+      highlight: true,
+    });
+
+    const accepted = await confirm({
+      tone: 'primary',
+      title: `Xác nhận tạo đơn nâng cấp ${planName[target]}`,
+      description:
+        'Hệ thống sẽ cấp một mã đơn chuyển khoản riêng cho shop của bạn. Gói mua trả trước theo chu kỳ, không tự động trừ tiền thẻ.',
+      details,
+      footnote:
+        'Sau khi bấm Tạo đơn, thông tin số tài khoản ngân hàng và mã nội dung chuyển khoản sẽ hiển thị ngay trên màn hình này.',
+      confirmLabel: 'Tạo đơn & Xem thông tin chuyển khoản',
+      cancelLabel: 'Xem lại gói',
+    });
+    if (!accepted) return;
+
     setCreating(true);
     setError('');
-    setPromoSuccess('');
     const id = ++requestId.current;
     try {
       const next = await createUpgradeOrder(target, months, amount, promoCode);
@@ -228,104 +402,167 @@ export function BillingView() {
       setActiveVoucher(null);
       setPromoInput('');
       setData({ ...data, orders: [next, ...data.orders] });
-      window.scrollTo(0, 0);
+      toast.success(
+        `Đã tạo đơn ${next.order_code}`,
+        'Vui lòng chuyển khoản đúng số tiền và mã đơn hiển thị trên màn hình.',
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       if (id !== requestId.current) return;
+      const msg = errorText(err);
       setData(null);
-      setError(errorText(err) + ' Tải lại để kiểm tra đơn trước khi thử lại.');
+      setError(msg + ' Hãy bấm Cập nhật trạng thái để kiểm tra đơn trước khi tạo lại.');
+      toast.error('Không thể tạo đơn nâng cấp', msg);
     } finally {
       if (id === requestId.current) setCreating(false);
     }
   }
 
+  const currentCaps = data ? data.plans[data.current_plan] : null;
+
   return (
-    <div className="space-y-5">
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="flex items-center gap-3">
-          <span className="rounded-xl bg-blue-50 p-3 text-blue-800">
-            <CreditCard size={21} aria-hidden="true" />
-          </span>
-          <div>
-            <h2 className="font-semibold text-slate-900">
-              {data
-                ? `Gói hiện tại · ${planName[data.current_plan]}`
-                : loading
-                  ? 'Đang tải gói dịch vụ…'
-                  : 'Gói dịch vụ'}
-            </h2>
-            {data && (
-              <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-600">
-                <CalendarDays size={14} aria-hidden="true" />
-                {data.current_plan !== 'free' && data.plan_expires_at > 0
-                  ? `Có hiệu lực đến ${localTime(data.plan_expires_at)} (giờ Việt Nam)`
-                  : 'Không giới hạn thời hạn sử dụng'}
-              </p>
-            )}
+    <div className="space-y-6">
+      {/* Hero Current Subscription Summary */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-4 bg-gradient-to-r from-slate-50 via-white to-blue-50/50 p-5 sm:px-6">
+          <div className="flex items-start gap-3.5">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--color-primary)] text-white shadow-xs">
+              <CreditCard size={22} aria-hidden="true" />
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Thuê bao của shop
+                </span>
+                {data && (
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                      data.current_plan === 'business'
+                        ? 'bg-amber-100 text-amber-900'
+                        : data.current_plan === 'pro'
+                          ? 'bg-blue-100 text-[var(--color-primary)]'
+                          : 'bg-slate-200 text-slate-800'
+                    }`}
+                  >
+                    Gói {planName[data.current_plan]}
+                  </span>
+                )}
+              </div>
+
+              <h2 className="mt-1 text-base font-bold text-slate-900 sm:text-lg">
+                {data
+                  ? data.current_plan === 'free'
+                    ? 'Đang dùng gói Miễn phí — Nâng cấp để mở khóa quét sâu & tối ưu không gián đoạn'
+                    : `Đang kích hoạt gói ${planName[data.current_plan]}`
+                  : loading
+                    ? 'Đang đồng bộ thông tin gói dịch vụ…'
+                    : 'Gói dịch vụ của shop'}
+              </h2>
+
+              {data && (
+                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CalendarDays size={14} className="text-slate-400" aria-hidden="true" />
+                    {data.current_plan !== 'free' && data.plan_expires_at > 0
+                      ? `Hiệu lực đến ${localTime(data.plan_expires_at)} (UTC+7)`
+                      : 'Không giới hạn ngày sử dụng'}
+                  </span>
+                  {currentCaps && (
+                    <>
+                      <span className="hidden text-slate-300 sm:inline">•</span>
+                      <span>
+                        Hạn mức hiện tại:{' '}
+                        <strong className="font-mono-num text-slate-900">
+                          {currentCaps.analysis}
+                        </strong>{' '}
+                        báo cáo/ngày &{' '}
+                        <strong className="font-mono-num text-slate-900">{currentCaps.tools}</strong>{' '}
+                        lượt Vision/Viết lại
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
+
+          <button
+            type="button"
+            disabled={loading || creating}
+            onClick={() => void refresh(true)}
+            className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+            <span>Đồng bộ trạng thái</span>
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={loading || creating}
-          onClick={refresh}
-          className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60"
-        >
-          <RefreshCw size={15} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
-          Cập nhật trạng thái
-        </button>
       </section>
 
-      {/* Giftcode & Discount Voucher Redemption Bar */}
-      <section className="rounded-xl border border-blue-200 bg-blue-50/40 p-4 shadow-2xs sm:p-5">
+      {/* Giftcode & Discount Voucher Card */}
+      <section className="rounded-2xl border border-blue-200/90 bg-gradient-to-r from-blue-50/70 via-white to-blue-50/40 p-4 shadow-2xs sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <span className="rounded-lg bg-blue-100 p-2.5 text-blue-800">
-              <Gift size={18} aria-hidden="true" />
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-[var(--color-primary)]">
+              <Gift size={19} aria-hidden="true" />
             </span>
             <div>
               <h2 className="text-sm font-bold text-slate-900">
-                Nhập Mã kích hoạt (Giftcode) hoặc Mã giảm giá
+                Có Mã kích hoạt (Giftcode) hoặc Voucher ưu đãi?
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                Kích hoạt ngay gói dùng thử VIP hoặc áp dụng ưu đãi % trước khi tạo đơn nâng cấp.
+                Nhập mã quà tặng để mở khóa ngay gói VIP miễn phí hoặc giảm trực tiếp % trên hóa đơn nâng cấp.
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleApplyPromo} className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <form
+            onSubmit={handleApplyPromo}
+            className="flex w-full flex-wrap items-center gap-2 sm:w-auto"
+          >
             <input
               type="text"
               value={promoInput}
-              onChange={(e) => setPromoInput(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))}
-              placeholder="VD: SHOPEE7 hoặc LAUNCH20"
+              onChange={(e) =>
+                setPromoInput(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))
+              }
+              placeholder="Nhập mã (VD: SHOPEE7)"
               aria-label="Mã kích hoạt hoặc mã giảm giá"
               maxLength={32}
               disabled={applyingPromo || creating}
-              className="font-mono-num min-w-52 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold tracking-wider text-slate-900 uppercase sm:text-sm"
+              className="font-mono-num min-w-52 flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold tracking-wider text-slate-900 uppercase shadow-2xs sm:text-sm"
             />
             <button
               type="submit"
               disabled={!promoInput.trim() || applyingPromo || creating}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-blue-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-900 disabled:opacity-50 sm:text-sm"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--color-primary)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-900 disabled:opacity-50 sm:text-sm"
             >
-              {applyingPromo ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Tag size={15} aria-hidden="true" />}
+              {applyingPromo ? (
+                <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Tag size={15} aria-hidden="true" />
+              )}
               <span>Áp dụng mã</span>
             </button>
           </form>
         </div>
 
         {activeVoucher && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-emerald-900">
-            <span className="font-semibold">
-              Voucher đang chọn: <strong className="font-mono-num">{activeVoucher.code}</strong> (-{activeVoucher.discount_pct}%)
-              {activeVoucher.description ? ` · ${activeVoucher.description}` : ''}
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-950">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <CheckCircle2 size={15} className="text-emerald-700" aria-hidden="true" />
+              <span>
+                Đang áp dụng voucher <strong className="font-mono-num">{activeVoucher.code}</strong>{' '}
+                (Giảm {activeVoucher.discount_pct}%)
+                {activeVoucher.description ? ` · ${activeVoucher.description}` : ''}
+              </span>
             </span>
             <button
               type="button"
               onClick={() => {
                 setActiveVoucher(null);
-                setPromoSuccess('');
+                toast.info('Đã gỡ mã giảm giá khỏi bảng tính');
               }}
-              className="inline-flex cursor-pointer items-center gap-1 font-semibold text-slate-600 hover:text-red-700"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 font-semibold text-slate-700 hover:bg-white hover:text-red-700"
             >
               <X size={14} aria-hidden="true" /> Gỡ mã
             </button>
@@ -333,185 +570,341 @@ export function BillingView() {
         )}
       </section>
 
-      {promoSuccess && (
-        <p
-          role="status"
-          className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"
-        >
-          <CheckCircle2 size={17} className="shrink-0 text-emerald-700" aria-hidden="true" />
-          <span>{promoSuccess}</span>
-        </p>
-      )}
-
       {error && (
-        <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-          {error}
-        </p>
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800 sm:text-sm"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError('')}
+            className="cursor-pointer rounded-md p-1 text-red-700 hover:bg-red-100"
+            aria-label="Đóng thông báo lỗi"
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
       )}
 
       {data && (
         <>
           {!data.checkout_available ? (
-            <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-              {data.payments_enabled
-                ? 'Tạm dừng nhận đơn mới khi dịch vụ Gemini đang bảo trì hoặc chạm ngân sách ngày.'
-                : 'Tạm dừng nhận thanh toán chuyển khoản. Bạn vẫn có thể kích hoạt gói bằng Giftcode ở trên nếu có.'}
-              {pending && ` Đơn ${pending.order_code} đang chờ đối soát.`}
-            </p>
+            <div
+              role="status"
+              className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs leading-relaxed text-amber-950 sm:text-sm"
+            >
+              <Clock className="mt-0.5 size-4 shrink-0 text-amber-700" aria-hidden="true" />
+              <div>
+                <p className="font-bold">
+                  {data.payments_enabled
+                    ? 'Hệ thống đang tạm ngưng tạo đơn mới trong lúc bảo trì hạn mức Gemini.'
+                    : 'Cổng nhận chuyển khoản đang tạm đóng để bảo trì/cấu hình.'}
+                </p>
+                <p className="mt-0.5 text-xs text-amber-900">
+                  Bạn vẫn sử dụng gói hiện tại bình thường hoặc nhập mã <strong>Giftcode</strong> ở khung trên để kích hoạt gói dùng thử VIP.
+                  {pending ? ` Đơn ${pending.order_code} của bạn vẫn đang được lưu chờ đối soát.` : ''}
+                </p>
+              </div>
+            </div>
           ) : (
             pending &&
             (pending.account_no && pending.bank_id && pending.account_name ? (
               <TransferInstructions key={pending.order_code} order={pending} />
             ) : (
               <p role="alert" className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
-                Thiếu thông tin người nhận. Hãy liên hệ quản trị viên về đơn {pending.order_code} trước khi chuyển khoản.
+                Thiếu thông tin người nhận. Hãy liên hệ quản trị viên về đơn {pending.order_code}{' '}
+                trước khi chuyển khoản.
               </p>
             ))
           )}
-          <section>
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-bold text-slate-900">So sánh các gói</h2>
-              <label className="flex items-center gap-2 text-sm text-slate-600">
-                Thời hạn
-                <select
-                  value={months}
-                  onChange={(event) => setMonths(Number(event.target.value))}
-                  disabled={creating || !!pending}
-                  className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
-                >
-                  {Array.from({ length: 12 }, (_, i) => i + 1).map((month) => (
-                    <option key={month} value={month}>
-                      {month} tháng · {month * data.term_days} ngày
-                    </option>
-                  ))}
-                </select>
-              </label>
+
+          {/* Pricing Section with Interactive Segmented Cycle Selector */}
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 sm:text-lg">
+                  Chọn gói phù hợp với quy mô gian hàng
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Mọi gói đều bao gồm Chrome Extension quét đánh giá, bộ lọc bình luận nhận xu và cảnh báo Telegram.
+                </p>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Chọn chu kỳ thanh toán"
+                className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-2xs"
+              >
+                {cycleOptions.map((m) => {
+                  const active = months === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      disabled={creating || !!pending}
+                      aria-pressed={active}
+                      onClick={() => setMonths(m)}
+                      className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-all disabled:opacity-60 ${
+                        active
+                          ? 'bg-[var(--color-primary)] text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      {m} tháng
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="grid gap-4 md:grid-cols-3">
+
+            <div className="grid gap-5 lg:grid-cols-3">
               {plans.map((plan) => {
+                const meta = PLAN_PRESENTATION[plan];
+                const TierIcon = meta.icon;
                 const current = data.current_plan === plan;
                 const price =
-                  plan === 'pro' ? data.pro_price_vnd : plan === 'business' ? data.business_price_vnd : 0;
+                  plan === 'pro'
+                    ? data.pro_price_vnd
+                    : plan === 'business'
+                      ? data.business_price_vnd
+                      : 0;
                 const quote = calcPlanQuote(plan, price);
                 const cap = data.plans[plan];
+                const freeCap = data.plans.free;
                 const switchBlocked = data.current_plan !== 'free' && !current;
-                const allowed = plan !== 'free' && !switchBlocked && !pending && data.checkout_available;
+                const allowed =
+                  plan !== 'free' && !switchBlocked && !pending && data.checkout_available;
+
                 const label =
                   plan === 'free'
-                    ? 'Gói mặc định'
+                    ? current
+                      ? 'Đang sử dụng'
+                      : 'Gói cơ bản'
                     : !data.checkout_available
-                      ? 'Tạm dừng nhận đơn'
+                      ? 'Đang tạm khóa đặt mua'
                       : pending
-                        ? 'Đang có đơn chờ'
+                        ? 'Đang có đơn chờ duyệt'
                         : switchBlocked
-                          ? 'Liên hệ để đổi gói'
+                          ? 'Liên hệ Admin để đổi gói'
                           : current
-                            ? 'Gia hạn'
-                            : 'Tạo đơn nâng cấp';
+                            ? `Gia hạn thêm ${months} tháng`
+                            : `Nâng cấp lên ${planName[plan]}`;
+
                 return (
                   <article
                     key={plan}
-                    className={`flex flex-col rounded-xl border bg-white p-5 shadow-xs ${
-                      current ? 'border-blue-400 ring-1 ring-blue-100' : 'border-slate-200'
+                    className={`relative flex flex-col overflow-hidden rounded-2xl border bg-white transition-shadow ${
+                      meta.featured
+                        ? 'border-blue-600 shadow-md ring-2 ring-blue-600/15'
+                        : current
+                          ? 'border-blue-400 shadow-xs ring-1 ring-blue-100'
+                          : 'border-slate-200 shadow-xs hover:border-slate-300'
                     }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-base font-bold text-slate-900">{planName[plan]}</h3>
-                      <div className="flex items-center gap-1.5">
-                        {quote.discountVnd > 0 && (
-                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                            -{activeVoucher?.discount_pct}%
-                          </span>
-                        )}
-                        {current && (
-                          <span className="rounded-full bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-800">
-                            Đang sử dụng
-                          </span>
-                        )}
+                    {meta.featured && (
+                      <div className="flex items-center justify-center gap-1.5 bg-[var(--color-primary)] px-3 py-1.5 text-[11px] font-bold tracking-wide text-white uppercase">
+                        <Sparkles size={12} aria-hidden="true" />
+                        <span>Đề xuất cho Chủ shop Shopee & TikTok</span>
                       </div>
-                    </div>
-                    <div className="mt-4">
-                      <span className="font-mono-num text-xl font-bold tracking-tight text-slate-900">
-                        {currency(price)}
-                      </span>
-                      <span className="text-xs text-slate-600"> / {data.term_days} ngày</span>
-                    </div>
-                    <ul className="my-5 flex-1 space-y-3 border-t border-slate-100 pt-4 text-sm text-slate-700">
-                      {[
-                        `${cap.analysis} lượt phân tích mỗi ngày`,
-                        `${cap.tools} lượt chung cho Vision và viết lại mỗi ngày`,
-                        `Tối đa ${cap.max_reviews.toLocaleString('vi-VN')} đánh giá hợp lệ mỗi báo cáo dùng Gemini`,
-                        `${cap.max_chars.toLocaleString('vi-VN')} ký tự mỗi yêu cầu Gemini`,
-                      ].map((item) => (
-                        <li className="flex gap-2" key={item}>
-                          <Check className="mt-0.5 size-4 shrink-0 text-emerald-600" aria-hidden="true" />
-                          {item}
-                        </li>
-                      ))}
-                    </ul>
-                    <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2 text-xs text-slate-600">
-                      <span>Tổng cộng ({months} tháng)</span>
-                      <span className="text-right">
-                        {quote.discountVnd > 0 && (
-                          <span className="font-mono-num mr-2 text-slate-400 line-through">
-                            {currency(quote.baseTotal)}
+                    )}
+
+                    <div className="flex flex-1 flex-col p-5 sm:p-6">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${meta.iconStyle}`}
+                          >
+                            <TierIcon size={18} aria-hidden="true" />
                           </span>
-                        )}
-                        <strong className="font-mono-num text-sm text-slate-900">
-                          {currency(quote.finalTotal)}
-                        </strong>
-                      </span>
+                          <div>
+                            <h3 className="text-base font-bold text-slate-900">{planName[plan]}</h3>
+                            <p className="text-[11px] font-medium text-slate-500">{meta.tagline}</p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1">
+                          {current && (
+                            <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-[var(--color-primary)] ring-1 ring-blue-200">
+                              Đang dùng
+                            </span>
+                          )}
+                          {!current && meta.badge && !meta.featured && (
+                            <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 ring-1 ring-amber-200">
+                              {meta.badge}
+                            </span>
+                          )}
+                          {quote.discountVnd > 0 && (
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                              Tiết kiệm {activeVoucher?.discount_pct}%
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="mt-3 text-xs leading-relaxed text-slate-600">{meta.audience}</p>
+
+                      {/* Unit Price */}
+                      <div className="mt-4 flex items-baseline gap-1.5 border-y border-slate-100 py-4">
+                        <span className="font-mono-num text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+                          {currency(price)}
+                        </span>
+                        <span className="text-xs font-medium text-slate-500">
+                          / {data.term_days} ngày
+                        </span>
+                      </div>
+
+                      {/* Feature Checklist */}
+                      <ul className="my-4 flex-1 space-y-2.5 text-xs text-slate-700 sm:text-sm">
+                        <li className="flex items-start gap-2.5">
+                          <Check
+                            className="mt-0.5 size-4 shrink-0 text-emerald-600"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            <strong className="font-mono-num text-slate-900">{cap.analysis}</strong>{' '}
+                            lượt phân tích đánh giá / ngày
+                            {plan !== 'free' && freeCap.analysis > 0 && (
+                              <span className="ml-1.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                                {(cap.analysis / freeCap.analysis).toFixed(1).replace('.0', '')}x
+                              </span>
+                            )}
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2.5">
+                          <Check
+                            className="mt-0.5 size-4 shrink-0 text-emerald-600"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            <strong className="font-mono-num text-slate-900">{cap.tools}</strong>{' '}
+                            lượt Soi ảnh lỗi Vision & Viết lại SEO / ngày
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2.5">
+                          <Check
+                            className="mt-0.5 size-4 shrink-0 text-emerald-600"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Quét sâu tối đa{' '}
+                            <strong className="font-mono-num text-slate-900">
+                              {cap.max_reviews.toLocaleString('vi-VN')}
+                            </strong>{' '}
+                            review hợp lệ / báo cáo
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2.5">
+                          <Check
+                            className="mt-0.5 size-4 shrink-0 text-emerald-600"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Dung lượng{' '}
+                            <strong className="font-mono-num text-slate-900">
+                              {cap.max_chars.toLocaleString('vi-VN')}
+                            </strong>{' '}
+                            ký tự / yêu cầu + Cảnh báo Bot Telegram
+                          </span>
+                        </li>
+                      </ul>
+
+                      {/* Cycle Total & CTA */}
+                      {plan !== 'free' ? (
+                        <div className="mb-3 flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs">
+                          <span className="font-medium text-slate-600">
+                            Thanh toán ({months} tháng)
+                          </span>
+                          <div className="text-right">
+                            {quote.discountVnd > 0 && (
+                              <span className="font-mono-num mr-1.5 text-slate-400 line-through">
+                                {currency(quote.baseTotal)}
+                              </span>
+                            )}
+                            <strong className="font-mono-num text-sm font-extrabold text-slate-900">
+                              {currency(quote.finalTotal)}
+                            </strong>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mb-3 rounded-xl bg-slate-50 px-3.5 py-2.5 text-center text-xs font-medium text-slate-500">
+                          Miễn phí trọn đời · Không cần thẻ ngân hàng
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={!allowed || creating || loading}
+                        onClick={() =>
+                          plan !== 'free' &&
+                          void order(plan, quote.finalTotal, quote.promoCode, quote.discountVnd)
+                        }
+                        className={`inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold transition-all sm:text-sm ${
+                          !allowed
+                            ? 'cursor-default bg-slate-100 text-slate-500'
+                            : meta.featured
+                              ? 'bg-[var(--color-primary)] text-white shadow-sm hover:bg-blue-900'
+                              : 'bg-slate-900 text-white shadow-xs hover:bg-slate-800'
+                        }`}
+                      >
+                        {creating && allowed ? (
+                          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                        ) : null}
+                        <span>{label}</span>
+                        {allowed && !creating && <ArrowRight className="size-4" aria-hidden="true" />}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      disabled={!allowed || creating || loading}
-                      onClick={() => plan !== 'free' && order(plan, quote.finalTotal, quote.promoCode)}
-                      className="inline-flex min-h-10 cursor-pointer items-center justify-center gap-1 rounded-lg bg-blue-800 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-900 disabled:cursor-default disabled:bg-slate-100 disabled:text-slate-600"
-                    >
-                      {creating && allowed && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-                      {label}
-                    </button>
                   </article>
                 );
               })}
             </div>
-            <div className="mt-3 space-y-1 text-xs leading-5 text-slate-600">
-              <p>
-                Gói mua trước tính theo chu kỳ {data.term_days} ngày, không tự động trừ tiền. Gia hạn cùng gói sẽ cộng thêm thời gian. Muốn đổi gói khi còn hạn, hãy liên hệ quản trị viên.
-              </p>
-              <p>
-                Hạn mức tối đa đặt lại lúc 00:00 giờ Việt Nam. Khi vượt ngưỡng dữ liệu, hết lượt hoặc Gemini không khả dụng, hệ thống chuyển sang phân tích cơ bản. Lượt đã bắt đầu gửi đến Gemini vẫn được tính nếu gặp lỗi.
-              </p>
+
+            <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3 text-xs leading-relaxed text-slate-600">
+              <strong>Chính sách minh bạch:</strong> Gói tính theo chu kỳ {data.term_days} ngày/tháng, không tự động trừ tiền gia hạn. Gia hạn cùng gói được cộng dồn trực tiếp vào ngày hết hạn hiện tại. Hạn mức ngày tự cấp mới lúc <strong>00:00 (UTC+7)</strong>; khi hết lượt ngày, bạn vẫn tiếp tục phân tích được bằng Bộ phân tích tiêu chuẩn miễn phí.
             </div>
           </section>
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h2 className="mb-3 font-bold text-slate-900">Lịch sử đơn gần đây</h2>
+
+          {/* Order History */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h2 className="mb-3 text-sm font-bold text-slate-900 sm:text-base">
+              Lịch sử đơn nâng cấp của shop
+            </h2>
             {data.orders.length === 0 ? (
-              <p className="text-sm text-slate-600">Shop chưa có đơn thanh toán.</p>
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-xs text-slate-500 sm:text-sm">
+                Shop chưa phát sinh đơn nâng cấp nào.
+              </div>
             ) : (
               <ul className="divide-y divide-slate-100">
                 {data.orders.map((orderItem) => (
                   <li
                     key={orderItem.order_code}
-                    className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3 text-sm"
+                    className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3.5 text-sm"
                   >
-                    <div className="min-w-40 flex-1">
-                      <p className="font-mono-num font-semibold">{orderItem.order_code}</p>
-                      <p className="text-xs text-slate-600">{localTime(orderItem.created_at)}</p>
+                    <div className="min-w-44 flex-1">
+                      <p className="font-mono-num font-bold text-slate-900">
+                        {orderItem.order_code}
+                      </p>
+                      <p className="text-xs text-slate-500">{localTime(orderItem.created_at)}</p>
                     </div>
-                    <span>
-                      {planName[orderItem.target_plan]} · {orderItem.months} tháng
-                      {orderItem.promo_code ? ` (${orderItem.promo_code})` : ''}
+                    <span className="text-xs font-semibold text-slate-700 sm:text-sm">
+                      Gói {planName[orderItem.target_plan]} · {orderItem.months} tháng
+                      {orderItem.promo_code ? ` (Mã ${orderItem.promo_code})` : ''}
                     </span>
-                    <strong className="font-mono-num">{currency(orderItem.amount_vnd)}</strong>
+                    <strong className="font-mono-num text-slate-900">
+                      {currency(orderItem.amount_vnd)}
+                    </strong>
                     <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold ${orderState[orderItem.status].style}`}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${orderState[orderItem.status].style}`}
                     >
-                      {orderItem.status === 'approved' && <CheckCircle2 size={14} aria-hidden="true" />}
+                      {orderItem.status === 'approved' && (
+                        <CheckCircle2 size={13} aria-hidden="true" />
+                      )}
                       {orderState[orderItem.status].label}
                     </span>
                     {orderItem.note && (
-                      <p className="w-full break-words text-xs text-slate-600">{orderItem.note}</p>
+                      <p className="w-full break-words rounded-lg bg-slate-50 px-3 py-1.5 text-xs text-slate-600">
+                        Phản hồi đối soát: {orderItem.note}
+                      </p>
                     )}
                   </li>
                 ))}

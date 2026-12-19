@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { fetchAlertConfig, resetAlertConfig, saveAlertConfig, triggerTestAlert } from '../api';
 import type { AlertConfigResponse, AlertTestResponse } from '../types';
+import { useUiFeedback } from './UiFeedback';
 
 interface AlertsViewProps {
   activeSessionId?: string;
@@ -30,6 +31,7 @@ const LOG_STATUS_LABEL: Record<string, string> = {
 };
 
 export function AlertsView({ activeSessionId }: AlertsViewProps) {
+  const { confirm, toast } = useUiFeedback();
   const [config, setConfig] = useState<AlertConfigResponse | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [channel, setChannel] = useState<'telegram' | 'webhook'>('telegram');
@@ -90,18 +92,29 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
         tone: 'success',
         text: 'Đã lưu cấu hình cảnh báo của shop.',
       });
+      toast.success('Đã lưu cấu hình cảnh báo', `Kênh hiện tại: ${channel === 'telegram' ? 'Telegram Bot' : 'HTTPS Webhook'}`);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không thể lưu cấu hình cảnh báo.';
       setFeedback({
         tone: 'error',
-        text: err instanceof Error ? err.message : 'Không thể lưu cấu hình cảnh báo.',
+        text: msg,
       });
+      toast.error('Không thể lưu cấu hình', msg);
     } finally {
       setSaving(false);
     }
   };
 
   const handleReset = async () => {
-    if (!window.confirm('Xóa cấu hình Telegram và Webhook của shop này? Nhật ký đã gửi vẫn được giữ.')) return;
+    const accepted = await confirm({
+      tone: 'danger',
+      title: 'Đặt lại cấu hình Telegram & Webhook',
+      description:
+        'Xóa token Bot Telegram, Chat ID và URL Webhook đã lưu của shop? Lịch sử nhật ký các bản tin đã gửi vẫn được giữ nguyên.',
+      confirmLabel: 'Xóa cấu hình kênh',
+      cancelLabel: 'Giữ nguyên',
+    });
+    if (!accepted) return;
     setSaving(true);
     setFeedback(null);
     try {
@@ -109,15 +122,37 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
       setPreviewResult(null);
       await loadConfig();
       setFeedback({ tone: 'success', text: 'Đã xóa cấu hình cảnh báo của shop.' });
+      toast.success('Đã đặt lại cấu hình kênh cảnh báo');
     } catch {
       setFeedback({ tone: 'error', text: 'Không thể xóa cấu hình cảnh báo.' });
+      toast.error('Không thể xóa cấu hình cảnh báo');
     } finally {
       setSaving(false);
     }
   };
 
   const handleTest = async (dryRun: boolean) => {
-    if (!dryRun && !window.confirm('Gửi bản tin từ báo cáo của shop đến kênh cảnh báo đã lưu?')) return;
+    if (!dryRun) {
+      const accepted = await confirm({
+        tone: 'primary',
+        title: 'Gửi bản tin cảnh báo thật',
+        description:
+          'Hệ thống sẽ gửi trực tiếp một bản tin tóm tắt điểm yếu sản phẩm tới kênh Telegram hoặc Webhook bạn đã lưu.',
+        details: [
+          {
+            label: 'Kênh nhận tin',
+            value: channel === 'telegram' ? 'Telegram Bot' : 'HTTPS Webhook',
+          },
+          {
+            label: 'Ngưỡng cảnh báo đang đặt',
+            value: `Tiêu cực >= ${negThreshold}% (tối thiểu ${minNegReviews} đánh giá)`,
+          },
+        ],
+        confirmLabel: 'Gửi tin kiểm tra ngay',
+        cancelLabel: 'Hủy',
+      });
+      if (!accepted) return;
+    }
     setTestingMode(dryRun ? 'dry' : 'live');
     setFeedback(null);
     try {
@@ -127,12 +162,17 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
         tone: res.status === 'failed' ? 'error' : res.status === 'sent' ? 'success' : 'info',
         text: res.detail,
       });
+      if (res.status === 'failed') toast.error('Gửi thử thất bại', res.detail);
+      else if (res.status === 'sent') toast.success('Đã gửi bản tin cảnh báo thật!', res.detail);
+      else toast.info('Đã tạo bản tin mô phỏng', res.detail);
       await loadConfig();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Lỗi khi chạy thử bản tin cảnh báo.';
       setFeedback({
         tone: 'error',
-        text: err instanceof Error ? err.message : 'Lỗi khi chạy thử bản tin cảnh báo.',
+        text: msg,
       });
+      toast.error('Không thể chạy thử cảnh báo', msg);
     } finally {
       setTestingMode(null);
     }

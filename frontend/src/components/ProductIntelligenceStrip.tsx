@@ -17,6 +17,7 @@ import {
   computeVariantRisk,
   detectPlatform,
 } from '../utils/analytics';
+import { useUiFeedback } from './UiFeedback';
 
 interface ProductIntelligenceStripProps {
   result: AnalysisResult;
@@ -53,6 +54,7 @@ export function ProductIntelligenceStrip({
   result,
   onCompareThis,
 }: ProductIntelligenceStripProps) {
+  const { toast } = useUiFeedback();
   const source = safeProductUrl(result.source_url);
   const platform = detectPlatform(result.source_url, result.product_title);
   const health = computeHealthScore(result);
@@ -140,7 +142,10 @@ export function ProductIntelligenceStrip({
               </button>
               <button
                 type="button"
-                onClick={() => downloadCsvReport(result)}
+                onClick={() => {
+                  downloadCsvReport(result);
+                  toast.success('Đã xuất báo cáo CSV', 'Tệp mở trực tiếp bằng Excel hiển thị chuẩn tiếng Việt.');
+                }}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
@@ -148,7 +153,10 @@ export function ProductIntelligenceStrip({
               </button>
               <button
                 type="button"
-                onClick={() => downloadMarkdownReport(result)}
+                onClick={() => {
+                  downloadMarkdownReport(result);
+                  toast.success('Đã xuất báo cáo Markdown (.md)');
+                }}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
               >
                 <Download className="h-3.5 w-3.5 text-[var(--color-primary)]" aria-hidden="true" />

@@ -20,6 +20,7 @@ import { ExtensionGuideView } from './components/ExtensionGuideView';
 import { HistoryView } from './components/HistoryView';
 import { KpiCards } from './components/KpiCards';
 import { ProductIntelligenceStrip } from './components/ProductIntelligenceStrip';
+import { UiFeedbackProvider, useUiFeedback } from './components/UiFeedback';
 import type {
   AnalysisResult,
   AnalyzePayload,
@@ -138,9 +139,11 @@ function DashboardSkeleton() {
 
 export default function App() {
   return (
-    <AuthGate>
-      {(shop, signOut) => <Dashboard key={shop.id} shop={shop} signOut={signOut} />}
-    </AuthGate>
+    <UiFeedbackProvider>
+      <AuthGate>
+        {(shop, signOut) => <Dashboard key={shop.id} shop={shop} signOut={signOut} />}
+      </AuthGate>
+    </UiFeedbackProvider>
   );
 }
 
@@ -151,6 +154,7 @@ async function fetchReportItems(items: SessionSummaryItem[]) {
 }
 
 function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
+  const { confirm, toast } = useUiFeedback();
   const isAdmin = shop.role === 'admin';
   const hasSessionQuery = Boolean(new URLSearchParams(window.location.search).get('session')?.trim());
   const [activeTab, setActiveTab] = useState<NavTab>(() =>
@@ -278,12 +282,17 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
       setHistory((items) => [reportItem(data), ...items]);
       window.history.replaceState(null, '', window.location.pathname);
       setActiveTab('overview');
+      toast.success(
+        'Hoàn tất phân tích đánh giá!',
+        `${data.kpis.valid_reviews} đánh giá hợp lệ (đã lọc ${data.kpis.spam_filtered_count} bình luận rác).`,
+      );
     } catch (err) {
       const message =
         err instanceof Error
           ? err.message
           : 'Không thể kết nối máy chủ phân tích. Hãy kiểm tra địa chỉ API và thử lại.';
       setError(message);
+      toast.error('Phân tích thất bại', message);
     } finally {
       setLoading(false);
     }
@@ -311,14 +320,36 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
   };
 
   const handleDeleteSavedReport = async (id: string) => {
+    const target = history.find((item) => item.id === id);
+    const accepted = await confirm({
+      tone: 'danger',
+      title: 'Xóa báo cáo khỏi kho của shop',
+      description:
+        'Báo cáo phân tích này sẽ bị xóa vĩnh viễn khỏi kho lưu trữ của shop và không thể khôi phục.',
+      details: target
+        ? [
+            { label: 'Sản phẩm', value: target.productTitle },
+            {
+              label: 'Số đánh giá hợp lệ',
+              value: String(target.result.kpis.valid_reviews),
+              mono: true,
+            },
+          ]
+        : undefined,
+      confirmLabel: 'Xóa vĩnh viễn',
+      cancelLabel: 'Giữ lại',
+    });
+    if (!accepted) return;
+
     try {
-      if (!window.confirm('Xóa báo cáo này khỏi kho của shop? Thao tác này không thể hoàn tác.')) return;
       await deleteSessionApi(id);
       setHistory((items) => items.filter((item) => item.id !== id));
       setRemaining((items) => items.filter((item) => item.session_id !== id));
-      setResult((current) => current?.session_id === id ? null : current);
+      setResult((current) => (current?.session_id === id ? null : current));
+      toast.success('Đã xóa báo cáo khỏi kho của shop');
     } catch {
       setError('Không thể xóa báo cáo. Hãy tải lại trang và thử lại.');
+      toast.error('Không thể xóa báo cáo', 'Hãy tải lại trang và thử lại.');
     }
   };
 

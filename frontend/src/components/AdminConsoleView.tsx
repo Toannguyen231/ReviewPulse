@@ -67,6 +67,7 @@ import type {
   PromoKind,
 } from '../types';
 import { currency, errorText, localTime, orderState, planName } from '../utils/billing';
+import { useUiFeedback } from './UiFeedback';
 
 const tabs = [
   { id: 'orders', label: 'Đối soát đơn', icon: ClipboardList },
@@ -344,22 +345,37 @@ function ReconcileOrder({
   save: SaveAction;
   close: () => void;
 }) {
+  const { confirm } = useUiFeedback();
   const [action, setAction] = useState<'approve' | 'reject'>('approve');
   const [reference, setReference] = useState('');
   const [amount, setAmount] = useState(String(order.amount_vnd));
   const [note, setNote] = useState('');
   const mismatch = !!amount && Number(amount) !== order.amount_vnd;
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (action === 'approve') {
       if (mismatch || !amount || !reference.trim()) return;
-      if (
-        !window.confirm(
-          `Xác nhận đã nhận ${currency(order.amount_vnd)} cho đơn ${order.order_code} của ${order.user_email} và kích hoạt gói ${planName[order.target_plan]}?`,
-        )
-      )
-        return;
+      const accepted = await confirm({
+        tone: 'success',
+        title: `Duyệt & Kích hoạt đơn ${order.order_code}`,
+        description:
+          'Hãy chắc chắn số tiền đã thực sự ghi có trên sao kê ngân hàng của bạn trước khi xác nhận.',
+        details: [
+          { label: 'Tài khoản shop', value: order.user_email },
+          { label: 'Gói nâng cấp', value: `${planName[order.target_plan]} · ${order.months} tháng` },
+          { label: 'Mã giao dịch sao kê', value: reference.trim(), mono: true },
+          {
+            label: 'Số tiền thực nhận',
+            value: currency(Number(amount)),
+            mono: true,
+            highlight: true,
+          },
+        ],
+        confirmLabel: 'Xác nhận tiền về & Kích hoạt gói',
+        cancelLabel: 'Kiểm tra lại',
+      });
+      if (!accepted) return;
       void save(
         () =>
           adminProcessOrder(order.order_code, {
@@ -370,8 +386,20 @@ function ReconcileOrder({
         `Đã đối soát và kích hoạt đơn ${order.order_code}.`,
       );
     } else {
-      if (!note.trim() || !window.confirm(`Từ chối đơn ${order.order_code}? Shop sẽ thấy lý do từ chối.`))
-        return;
+      if (!note.trim()) return;
+      const accepted = await confirm({
+        tone: 'danger',
+        title: `Từ chối đơn ${order.order_code}`,
+        description:
+          'Shop sẽ nhìn thấy lý do từ chối trong lịch sử đơn. Nếu đơn có áp dụng voucher giảm giá, lượt mã sẽ được hoàn lại tự động.',
+        details: [
+          { label: 'Tài khoản shop', value: order.user_email },
+          { label: 'Lý do từ chối', value: note.trim() },
+        ],
+        confirmLabel: 'Xác nhận từ chối đơn',
+        cancelLabel: 'Quay lại',
+      });
+      if (!accepted) return;
       void save(
         () => adminProcessOrder(order.order_code, { action: 'reject', note: note.trim() }),
         `Đã từ chối đơn ${order.order_code}.`,
@@ -490,6 +518,7 @@ function OrdersPanel({
   changeFilter: (value: string) => void;
   save: SaveAction;
 }) {
+  const { toast } = useUiFeedback();
   const [selected, setSelected] = useState<BillingOrderItem | null>(null);
   return (
     <section className={card}>
@@ -515,7 +544,10 @@ function OrdersPanel({
           <button
             type="button"
             disabled={orders.length === 0}
-            onClick={() => downloadAdminOrdersCsv(orders)}
+            onClick={() => {
+              downloadAdminOrdersCsv(orders);
+              toast.success('Đã xuất tệp sao kê đơn hàng (.CSV)', `${orders.length} đơn đã tải xuống máy.`);
+            }}
             className={secondary}
           >
             <Download size={14} aria-hidden="true" /> Xuất sao kê (.CSV)
@@ -583,20 +615,28 @@ function OrdersPanel({
 }
 
 function ShopActions({ user, save }: { user: AdminUserItem; save: SaveAction }) {
+  const { confirm } = useUiFeedback();
   const [mode, setMode] = useState<'none' | 'plan' | 'note'>('none');
   const [plan, setPlan] = useState<PlanId>(user.plan);
   const [days, setDays] = useState('30');
   const [note, setNote] = useState(user.admin_note ?? '');
 
-  function changePlan(event: FormEvent<HTMLFormElement>) {
+  async function changePlan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const label = planName[plan] + (plan === 'free' ? '' : ` trong ${days} ngày tính từ bây giờ`);
-    if (
-      !window.confirm(
-        `Thay thế gói hiện tại của ${user.email} bằng gói ${label}? Thời hạn cũ sẽ bị thay thế ngay.`,
-      )
-    )
-      return;
+    const label = planName[plan] + (plan === 'free' ? '' : ` (${days} ngày)`);
+    const accepted = await confirm({
+      tone: 'warning',
+      title: `Cấp gói trực tiếp cho ${user.email}`,
+      description:
+        'Gói và thời hạn cũ của shop sẽ được thay thế ngay bằng gói mới. Thao tác này không cộng vào doanh thu tiền mặt.',
+      details: [
+        { label: 'Gói hiện tại', value: planName[user.plan] },
+        { label: 'Gói mới áp dụng', value: label, highlight: true },
+      ],
+      confirmLabel: 'Xác nhận cấp gói',
+      cancelLabel: 'Hủy bỏ',
+    });
+    if (!accepted) return;
     void save(
       () => adminUpdateUser(user.id, { plan, duration_days: plan === 'free' ? 30 : Number(days) }),
       `Đã cấp gói ${label} cho ${user.email}.`,
@@ -631,12 +671,27 @@ function ShopActions({ user, save }: { user: AdminUserItem; save: SaveAction }) 
         <button
           type="button"
           className={secondary}
-          onClick={() => {
-            if (window.confirm(`Cấp lại toàn bộ lượt AI hôm nay cho ${user.email}?`))
+          onClick={async () => {
+            const accepted = await confirm({
+              tone: 'primary',
+              title: 'Hồi lại toàn bộ lượt AI hôm nay',
+              description: `Đặt lại bộ đếm lượt phân tích và công cụ hôm nay về 0 cho ${user.email}?`,
+              details: [
+                { label: 'Tài khoản shop', value: user.email },
+                {
+                  label: 'Đã dùng hôm nay',
+                  value: `${user.analysis_used_today} báo cáo · ${user.tools_used_today} công cụ`,
+                },
+              ],
+              confirmLabel: 'Hồi lượt ngay',
+              cancelLabel: 'Hủy',
+            });
+            if (accepted) {
               void save(
                 () => adminUpdateUser(user.id, { reset_daily_quota: true }),
-                'Đã cấp lại lượt ngày cho shop.',
+                `Đã cấp lại đầy đủ lượt ngày cho ${user.email}.`,
               );
+            }
           }}
         >
           <RotateCcw size={14} aria-hidden="true" /> Hồi lượt
@@ -644,13 +699,27 @@ function ShopActions({ user, save }: { user: AdminUserItem; save: SaveAction }) 
         <button
           type="button"
           className={secondary}
-          onClick={() => {
-            const action = user.is_active ? 'Khóa và thu hồi mọi phiên của' : 'Mở khóa';
-            if (window.confirm(`${action} ${user.email}?`))
+          onClick={async () => {
+            const locking = user.is_active;
+            const accepted = await confirm({
+              tone: locking ? 'danger' : 'success',
+              title: locking ? 'Khóa tài khoản & Thu hồi phiên' : 'Mở khóa tài khoản shop',
+              description: locking
+                ? `Khóa ngay tài khoản ${user.email}? Toàn bộ phiên đăng nhập trên Web và Chrome Extension của shop sẽ bị ngắt tức thì.`
+                : `Cho phép ${user.email} đăng nhập và sử dụng hệ thống trở lại?`,
+              details: [
+                { label: 'Tài khoản shop', value: user.email },
+                { label: 'Gói hiện tại', value: planName[user.plan] },
+              ],
+              confirmLabel: locking ? 'Khóa tài khoản ngay' : 'Mở khóa tài khoản',
+              cancelLabel: 'Hủy',
+            });
+            if (accepted) {
               void save(
                 () => adminUpdateUser(user.id, { is_active: !user.is_active }),
-                'Đã cập nhật trạng thái tài khoản.',
+                `${locking ? 'Đã khóa' : 'Đã mở khóa'} tài khoản ${user.email}.`,
               );
+            }
           }}
         >
           {user.is_active ? (
@@ -755,6 +824,7 @@ function ShopListPanel({
   onSortBy: (value: UserSort) => void;
   save: SaveAction;
 }) {
+  const { toast } = useUiFeedback();
   const [text, setText] = useState(query);
   return (
     <section className={card}>
@@ -768,7 +838,10 @@ function ShopListPanel({
         <button
           type="button"
           disabled={users.length === 0}
-          onClick={() => downloadAdminUsersCsv(users)}
+          onClick={() => {
+            downloadAdminUsersCsv(users);
+            toast.success('Đã xuất danh sách Shop (.CSV)', `${users.length} tài khoản đã tải xuống máy.`);
+          }}
           className={secondary}
         >
           <Download size={14} aria-hidden="true" /> Xuất danh sách (.CSV)
@@ -874,6 +947,7 @@ function ShopListPanel({
 }
 
 function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveAction }) {
+  const { toast } = useUiFeedback();
   const [code, setCode] = useState('');
   const [kind, setKind] = useState<PromoKind>('gift_plan');
   const [targetPlan, setTargetPlan] = useState<'pro' | 'business' | 'any'>('pro');
@@ -927,9 +1001,10 @@ function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveActi
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCode(p.code);
+      toast.success(`Đã sao chép lời mời mã ${p.code}`, 'Bạn có thể dán gửi ngay vào Zalo hoặc Facebook.');
       setTimeout(() => setCopiedCode(''), 2000);
     } catch {
-      // Ignore clipboard failure
+      toast.warning('Không thể tự động sao chép', text);
     }
   }
 
@@ -1339,6 +1414,7 @@ function PaymentSettings({
   initial: BillingSettingsInput;
   save: SaveAction;
 }) {
+  const { confirm } = useUiFeedback();
   const [bank, setBank] = useState(initial.bank_id);
   const [number, setNumber] = useState(initial.account_no);
   const [recipient, setRecipient] = useState(initial.account_name);
@@ -1349,18 +1425,29 @@ function PaymentSettings({
   const recipientInvalid =
     requireRecipient && !/^[\p{L}\p{N} ./&()'\-]{3,80}$/u.test(recipient.trim());
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (recipientInvalid || Number(business) <= Number(pro)) return;
-    const details = enabled
-      ? `Mở nhận thanh toán vào ${bank} · ${number} · ${recipient.trim()}.`
-      : 'Dừng nhận thanh toán.';
-    if (
-      !window.confirm(
-        `${details}\nPro ${currency(Number(pro))} · Business ${currency(Number(business))} mỗi 30 ngày. Xác nhận lưu?`,
-      )
-    )
-      return;
+    const accepted = await confirm({
+      tone: enabled ? 'primary' : 'warning',
+      title: enabled ? 'Xác nhận mở cổng nhận chuyển khoản' : 'Lưu bảng giá & Tạm dừng nhận đơn',
+      description: enabled
+        ? 'Thông tin tài khoản ngân hàng dưới đây sẽ hiển thị công khai trên hóa đơn chuyển khoản của khách mua gói.'
+        : 'Các shop sẽ tạm thời chưa tạo được đơn chuyển khoản mới cho tới khi bạn bật lại công tắc.',
+      details: [
+        ...(enabled
+          ? [
+              { label: 'Ngân hàng nhận', value: `${bank.trim()} · ${number.trim()}`, mono: true },
+              { label: 'Chủ tài khoản', value: recipient.trim() },
+            ]
+          : []),
+        { label: 'Giá gói Pro (30 ngày)', value: currency(Number(pro)), mono: true },
+        { label: 'Giá gói Business (30 ngày)', value: currency(Number(business)), mono: true },
+      ],
+      confirmLabel: 'Lưu cấu hình thanh toán',
+      cancelLabel: 'Kiểm tra lại',
+    });
+    if (!accepted) return;
     void save(
       () =>
         adminSaveBillingSettings({
@@ -1548,6 +1635,7 @@ async function loadPanel(
 }
 
 export function AdminConsoleView() {
+  const { toast } = useUiFeedback();
   const [tab, setTab] = useState<Tab>('orders');
   const [query, setQuery] = useState('');
   const [planFilter, setPlanFilter] = useState<PlanFilter>('');
@@ -1598,10 +1686,13 @@ export function AdminConsoleView() {
     try {
       await action();
       setMessage(success);
+      toast.success('Thao tác quản trị thành công', success);
       setPanel(null);
       setVersion((v) => v + 1);
     } catch (err) {
-      setError(errorText(err));
+      const msg = errorText(err);
+      setError(msg);
+      toast.error('Không thể thực hiện thao tác', msg);
     } finally {
       setBusy(false);
       window.scrollTo(0, 0);

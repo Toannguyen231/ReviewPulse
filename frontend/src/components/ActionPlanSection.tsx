@@ -1,12 +1,14 @@
 import { AlertOctagon, Download, FileCode2, Lightbulb, ThumbsUp } from 'lucide-react';
 import { downloadCsvReport, downloadMarkdownReport } from '../api';
 import type { AnalysisResult } from '../types';
+import { useUiFeedback } from './UiFeedback';
 
 interface ActionPlanSectionProps {
   result: AnalysisResult;
 }
 
 export function ActionPlanSection({ result }: ActionPlanSectionProps) {
+  const { toast } = useUiFeedback();
   const { action_report: report, praise_points: praisePoints, pain_points: painPoints } = result;
 
   return (
@@ -27,7 +29,10 @@ export function ActionPlanSection({ result }: ActionPlanSectionProps) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => downloadCsvReport(result)}
+            onClick={() => {
+              downloadCsvReport(result);
+              toast.success('Đã xuất báo cáo CSV', 'Tệp mở trực tiếp bằng Excel hiển thị chuẩn tiếng Việt.');
+            }}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--color-primary)] transition-colors duration-150 hover:bg-blue-50"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -35,7 +40,10 @@ export function ActionPlanSection({ result }: ActionPlanSectionProps) {
           </button>
           <button
             type="button"
-            onClick={() => downloadMarkdownReport(result)}
+            onClick={() => {
+              downloadMarkdownReport(result);
+              toast.success('Đã xuất báo cáo Markdown (.md)');
+            }}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-blue-900"
           >
             <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
