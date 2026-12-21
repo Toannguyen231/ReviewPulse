@@ -99,15 +99,15 @@ function extension(stored = {}) {
   };
 }
 
-test('Popup defaults and blank fields use local services', async () => {
+test('Popup defaults and blank fields use production ReviewPulse services', async () => {
   const ext = extension();
   await ext.init();
-  assert.equal(ext.fields['backend-url'].value, 'http://127.0.0.1:8000');
-  assert.equal(ext.fields['dashboard-url'].value, 'http://localhost:5173');
+  assert.equal(ext.fields['backend-url'].value, 'https://reviewpulse-al3u.onrender.com');
+  assert.equal(ext.fields['dashboard-url'].value, 'https://review-pulse-rho.vercel.app');
   await ext.save('', '');
-  assert.equal(ext.stored.backendUrl, 'http://127.0.0.1:8000');
-  assert.equal(ext.stored.dashboardUrl, 'http://localhost:5173');
-  assert.equal(ext.calls[0].url, 'http://127.0.0.1:8000/api/health');
+  assert.equal(ext.stored.backendUrl, 'https://reviewpulse-al3u.onrender.com');
+  assert.equal(ext.stored.dashboardUrl, 'https://review-pulse-rho.vercel.app');
+  assert.equal(ext.calls[0].url, 'https://reviewpulse-al3u.onrender.com/api/health');
 });
 
 test('Only grant the API host, persist the pair and open the matching session', async () => {

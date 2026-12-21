@@ -233,7 +233,11 @@ async function saveSettings(event) {
     el('toggle-settings').focus();
     showFeedback('Đã lưu cấu hình kết nối.', 'success');
     void checkBackendHealth();
-    if (previous !== backendUrl && previous.startsWith('https://')) {
+    if (
+      previous !== backendUrl &&
+      previous !== DEFAULT_SETTINGS.backendUrl &&
+      previous.startsWith('https://')
+    ) {
       // A revoked or previously invalid permission needs no further action.
       await chrome.permissions.remove(backendPermission(previous)).catch(() => {});
     }
