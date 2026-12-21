@@ -79,6 +79,7 @@ import type {
   PromoKind,
 } from '../types';
 import { currency, errorText, localTime, orderState, planName } from '../utils/billing';
+import { resolveVietQrBank } from '../utils/vietqr';
 import { useUiFeedback } from './UiFeedback';
 
 const tabs = [
@@ -2020,17 +2021,32 @@ function PaymentSettings({
       </div>
       <div className="grid gap-4 md:grid-cols-3">
         <label className="font-semibold text-slate-700">
-          Mã ngân hàng (VD: MB, VCB, ACB, TCB)
+          Mã ngân hàng (VD: BIDV, VCB, MB, TCB, ACB)
           <input
             required={requireRecipient}
             minLength={2}
             maxLength={20}
             pattern="[A-Za-z0-9]{2,20}"
+            placeholder="BIDV"
             className={input}
             value={bank}
             onChange={(e) => setBank(e.target.value.trim().toUpperCase())}
             autoComplete="off"
           />
+          {bank.trim() && (
+            <span
+              className={`mt-1 block text-[11px] font-medium ${
+                resolveVietQrBank(bank) ? 'text-emerald-700' : 'text-amber-700'
+              }`}
+            >
+              {(() => {
+                const matched = resolveVietQrBank(bank);
+                return matched
+                  ? `Tự sinh VietQR động: ${matched.shortName} (BIN ${matched.bin})`
+                  : 'Chưa nhận diện mã ngân hàng VietQR — nhập mã chuẩn (VD: BIDV) hoặc BIN 6 số (970418)';
+              })()}
+            </span>
+          )}
         </label>
         <label className="font-semibold text-slate-700">
           Số tài khoản

@@ -46,7 +46,7 @@ export function HistoryView({
         </div>
         <h2 className="text-base font-bold text-slate-900">Kho báo cáo đang trống</h2>
         <p className="mx-auto mt-1 max-w-lg text-sm text-slate-500">
-          Mỗi lần bạn phân tích file CSV/Excel hoặc quét sản phẩm từ Chrome Extension, báo cáo sẽ tự động được lưu tại đây để mở lại hoặc so sánh đối thủ.
+          Mỗi lần bạn phân tích file CSV/Excel hoặc quét sản phẩm từ Tiện ích trình duyệt (Edge / Chrome), báo cáo sẽ tự động được lưu tại đây để mở lại hoặc so sánh đối thủ.
         </p>
         <button
           type="button"

@@ -850,14 +850,17 @@ def shop_billing(user_id: str, is_admin: bool) -> dict[str, Any]:
         }
 
 
+_PLAN_RANK = {"free": 0, "pro": 1, "business": 2}
+
+
 def _check_plan_change(user: dict[str, Any], target_plan: str) -> None:
     if not user["is_active"] or user["role"] == "admin":
         raise BillingConflict("Tài khoản này không thể nhận gói trả phí.")
     if user["plan"] != "free":
         if not user["plan_expires_at"]:
             raise BillingConflict("Tài khoản đã có gói không giới hạn thời hạn.")
-        if user["plan"] != target_plan:
-            raise BillingConflict("Gói hiện tại còn hiệu lực. Chỉ có thể gia hạn cùng gói.")
+        if _PLAN_RANK.get(target_plan, 0) < _PLAN_RANK.get(user["plan"], 0):
+            raise BillingConflict("Bạn đang dùng gói cao hơn còn hiệu lực. Chỉ có thể gia hạn cùng gói hoặc nâng cấp.")
 
 
 def create_billing_order(user_id: str, inp: CreateBillingOrderInput) -> BillingOrderItem:
@@ -968,7 +971,15 @@ def process_billing_order(
             if not user or row["user_id"] == actor_id:
                 raise BillingConflict("Không thể cấp gói cho tài khoản này.")
             _check_plan_change(user, row["target_plan"])
-            expiry = max(int(time.time()), user["plan_expires_at"]) + row["months"] * BILLING_TERM_DAYS * 86400
+            now_ts = int(time.time())
+            added_sec = row["months"] * BILLING_TERM_DAYS * 86400
+            if user["plan"] == "pro" and row["target_plan"] == "business" and user["plan_expires_at"] > now_ts:
+                settings = _billing_settings(db)
+                remaining_sec = max(0, user["plan_expires_at"] - now_ts)
+                ratio = min(1.0, settings["pro_price_vnd"] / max(1, settings["business_price_vnd"]))
+                expiry = now_ts + int(round(remaining_sec * ratio)) + added_sec
+            else:
+                expiry = max(now_ts, user["plan_expires_at"]) + added_sec
 
         try:
             updated = db.execute(

@@ -411,3 +411,78 @@ test('Marketplace rating and total count flow from collected buffer to analysis 
   assert.equal(payload.marketplace_rating, 4.9);
   assert.equal(payload.marketplace_rating_count, '19,9k');
 });
+
+test('Extractor drops glued Shopee star-only stubs and preserves block-spaced comments + dates', () => {
+  const makeText = (value) => ({ nodeType: 3, nodeValue: value, textContent: value, childNodes: [] });
+  const makeEl = (tag, children = [], attrs = {}) => {
+    const node = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      childNodes: children,
+      attrs: { ...attrs },
+      removed: false,
+      get textContent() {
+        return this.childNodes.map((c) => c.textContent).join('');
+      },
+      get innerText() {
+        return this.childNodes.map((c) => c.textContent).join('\n');
+      },
+      getAttribute(name) { return this.attrs[name] ?? null; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      closest(sel) { return sel.includes('data-cmtid') && this.attrs['data-cmtid'] ? this : null; },
+      contains(other) { return other === this || this.childNodes.some((c) => c.contains?.(other)); },
+      getBoundingClientRect: () => ({ width: 300, height: 100 }),
+      remove() { this.removed = true; },
+      cloneNode() {
+        const cloneChildren = this.childNodes.map((c) => (c.cloneNode ? c.cloneNode(true) : { ...c }));
+        return makeEl(tag, cloneChildren, this.attrs);
+      },
+    };
+    return node;
+  };
+
+  // Card 1: glued star-only review (username + date with zero buyer text)
+  const stubCard = makeEl('div', [
+    makeEl('a', [makeText('nancy1293')]),
+    makeEl('div', [makeText('2025-07-18 11:20')]),
+  ], { 'data-cmtid': 'stub-1', 'data-rating': '5' });
+
+  // Card 2: single glued text node star-only review
+  const gluedStubCard = makeEl('div', [
+    makeText('phuongduc20012026-07-21'),
+  ], { 'data-cmtid': 'stub-2', 'data-rating': '5' });
+
+  // Card 3: real Shopee review with hashed classes, glued username+date, variant line & multiple blocks
+  const realCard = makeEl('div', [
+    makeEl('div', [makeText('onnhdng2362025-07-09 09:33 | Phân loại hàng: Xanh 20mm')]),
+    makeEl('div', [makeText('Đúng với mô tả: sai loại')]),
+    makeEl('div', [makeText('Hôi và chất lượng rất tệ, shop giao sai mẫu')]),
+  ], { 'data-cmtid': 'real-1', 'data-rating': '1' });
+
+  const document = {
+    title: 'Thảm Tập Yoga 20mm',
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === '[data-cmtid]' ? [stubCard, gluedStubCard, realCard] : []),
+  };
+  const window = {
+    location: { href: 'https://shopee.vn/product/123/456' },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    getSelection: () => ({ toString: () => '' }),
+  };
+  const ctx = vm.createContext({ document, window, URL });
+  ctx.globalThis = ctx;
+  vm.runInContext(read('page_guard.js'), ctx);
+  const extracted = vm.runInContext(read('extractor.js'), ctx);
+
+  assert.equal(extracted.reviews.length, 1);
+  assert.equal(extracted.reviews[0].review_id, 'real-1');
+  assert.equal(extracted.reviews[0].rating, 1);
+  assert.equal(extracted.reviews[0].created_at, '2025-07-09');
+  assert.equal(extracted.reviews[0].variant, 'Xanh 20mm');
+  assert.equal(
+    extracted.reviews[0].comment,
+    'Đúng với mô tả: sai loại. Hôi và chất lượng rất tệ, shop giao sai mẫu',
+  );
+});

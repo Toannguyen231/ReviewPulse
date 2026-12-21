@@ -75,6 +75,11 @@ GENERIC_FILLER_REGEX = re.compile(
 )
 
 REPEATED_CHAR_REGEX = re.compile(r"([^\W_])\1{4,}", re.IGNORECASE | re.UNICODE)
+GLUED_USER_DATE_REGEX = re.compile(
+    r"^\s*(?:(?:[A-Za-z0-9._*@\-]{2,48}\s+)|(?:[^\s]{1,48}?))?"
+    r"(20[12]\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))"
+    r"(?:\s+\d{2}:\d{2})?(?:\s*\|\s*)?",
+)
 LEADING_RATING_REGEX = re.compile(
     r"^\s*(?:\[([1-5])\s*(?:sao|\*)?\]|([1-5])\s*(?:sao|\*)\s*[:\-|]|([1-5])\s*\|)\s*(.+)$",
     re.IGNORECASE,
@@ -358,9 +363,32 @@ def filter_spam_reviews(
     seen_normalized: set[str] = set()
 
     for row in raw_rows:
-        comment = (row.get("comment") or "").strip()
+        raw_comment = (row.get("comment") or "").strip()
+        comment = raw_comment
         rid = str(row.get("review_id") or "")
         rating = row.get("rating")
+        clean_row = row
+
+        # Defense-in-depth for Shopee DOM stubs where username + YYYY-MM-DD got glued together
+        meta_match = GLUED_USER_DATE_REGEX.match(comment)
+        if meta_match:
+            extracted_date = meta_match.group(1)
+            stripped_comment = comment[meta_match.end() :].strip()
+            if not stripped_comment:
+                spam_rows.append(
+                    {
+                        "review_id": rid,
+                        "rating": rating,
+                        "comment": raw_comment,
+                        "reason": "Đánh giá chỉ chấm sao (không viết bình luận)",
+                    }
+                )
+                continue
+            comment = stripped_comment
+            clean_row = dict(row)
+            clean_row["comment"] = stripped_comment
+            if not (clean_row.get("created_at") or "").strip():
+                clean_row["created_at"] = extracted_date
 
         # Strip punctuation and spaces to evaluate real character length
         alnum_text = re.sub(r"[\W_]+", "", comment, flags=re.UNICODE)
@@ -432,6 +460,6 @@ def filter_spam_reviews(
             continue
 
         seen_normalized.add(norm_key)
-        valid_rows.append(row)
+        valid_rows.append(clean_row)
 
     return valid_rows, spam_rows

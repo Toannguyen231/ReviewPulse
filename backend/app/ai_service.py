@@ -45,7 +45,7 @@ PUBLIC_AI_BRAND = "Gemini"
 PUBLIC_FALLBACK_BRAND = "Bộ phân tích tiêu chuẩn"
 BATCH_SIZE = 35
 
-# Keyword lexicons for Smart Demo Mock (works on arbitrary Vietnamese reviews too)
+# Keyword lexicons for Smart Demo Mock (multi-industry Vietnamese e-commerce reviews)
 CATEGORY_KEYWORDS: dict[str, list[str]] = {
     "Đóng gói & Bảo quản": [
         "đóng gói",
@@ -61,12 +61,22 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "rách túi",
         "rách góc",
         "rách toạc",
+        "rách vỏ",
         "hộp",
+        "nát hộp",
+        "bong hộp",
         "nhăn nhúm",
         "bám bẩn",
         "thơm tho",
         "cẩu thả",
         "bụi",
+        "trầy xước",
+        "chảy nước",
+        "rò rỉ",
+        "mất seal",
+        "không seal",
+        "bọc sơ sài",
+        "thiếu chống sốc",
     ],
     "Kích cỡ / Form dáng": [
         "size",
@@ -86,6 +96,15 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "ôm dáng",
         "lên dáng",
         "tăng size",
+        "lệch size",
+        "kích thước",
+        "độ dày",
+        "mỏng hơn",
+        "nhỏ hơn",
+        "bé hơn",
+        "to hơn",
+        "không vừa",
+        "lỏng lẻo",
         "1m",
         "kg",
     ],
@@ -119,10 +138,48 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "gỉ rít",
         "nhăn",
         "mềm mịn",
+        "hôi",
+        "mùi nhựa",
+        "mùi cao su",
+        "mùi khó chịu",
+        "trơn trượt",
+        "bị trơn",
+        "xẹp",
+        "lún",
+        "đàn hồi",
+        "nứt",
+        "gãy",
+        "vỡ",
+        "mẻ",
+        "hỏng",
+        "hư hỏng",
+        "hàng lỗi",
+        "chập chờn",
+        "pin yếu",
+        "pin tụt",
+        "sạc không vào",
+        "không lên nguồn",
+        "kêu to",
+        "nóng máy",
+        "kích ứng",
+        "nổi mụn",
+        "bết dính",
+        "dỏm",
+        "kém chất lượng",
+        "chất lượng tệ",
+        "chất lượng rất tệ",
+        "nhanh hỏng",
+        "chắc chắn",
+        "bám sàn",
+        "êm ái",
     ],
     "Mô tả không đúng thực tế": [
         "khác ảnh",
+        "khác hình",
+        "khác mô tả",
         "không giống",
+        "không như ảnh",
+        "không như mô tả",
         "mô tả",
         "quảng cáo",
         "treo đầu dê",
@@ -138,7 +195,14 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "chống nước",
         "chống tia uv",
         "không đúng",
+        "sai loại",
+        "sai mẫu",
+        "sai màu",
         "hàng loại 1",
+        "hàng giả",
+        "fake",
+        "hàng nhái",
+        "không chống trơn",
     ],
     "Giao hàng & Vận chuyển": [
         "giao hàng",
@@ -150,12 +214,18 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "giao nhầm",
         "giao sai",
         "gửi nhầm",
+        "thiếu hàng",
+        "thiếu phụ kiện",
+        "thiếu dây",
+        "thiếu quà",
         "ngâm đơn",
         "vận đơn",
         "vận chuyển",
         "ship",
         "shipper",
         "đúng hẹn",
+        "chờ lâu",
+        "delay",
         "mất 4 ngày",
         "mất 5 ngày",
     ],
@@ -167,11 +237,17 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "chỉ xem",
         "nhắn tin",
         "trả lời",
+        "không trả lời",
+        "bơ tin nhắn",
+        "dặn dò",
+        "ghi chú",
         "thái độ",
         "cộc lốc",
         "hỗ trợ",
         "đổi trả",
         "đổi size",
+        "bảo hành",
+        "khiếu nại",
         "hoàn tiền",
         "hotline",
         "tắt chat",
@@ -182,16 +258,23 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
     "Giá cả": [
         "giá",
         "đắt",
+        "mắc",
         "chát",
         "hời",
         "rẻ",
         "đáng tiền",
         "đáng đồng tiền",
+        "không đáng",
+        "uổng tiền",
+        "phí tiền",
+        "tiền nào của nấy",
         "xứng đáng",
         "săn sale",
         "flash sale",
         "túi tiền",
         "nguyên giá",
+        "giá tốt",
+        "giá mềm",
         "189k",
         "149k",
         "280k",
@@ -217,6 +300,8 @@ NEGATIVE_HINTS = [
     "bực mình",
     "giao thiếu",
     "giao nhầm",
+    "giao sai",
+    "thiếu phụ kiện",
     "ngâm đơn",
     "giao chậm",
     "treo đầu dê",
@@ -224,6 +309,7 @@ NEGATIVE_HINTS = [
     "quá đắt",
     "hơi chát",
     "không giống",
+    "không đúng",
     "xỉn",
     "cẩu thả",
     "bẩn",
@@ -233,6 +319,25 @@ NEGATIVE_HINTS = [
     "lỗi",
     "chậm",
     "kém",
+    "hôi",
+    "trơn trượt",
+    "xẹp",
+    "hỏng",
+    "hư hỏng",
+    "sai loại",
+    "sai mẫu",
+    "sai màu",
+    "vỡ",
+    "nứt",
+    "gãy",
+    "chập chờn",
+    "pin yếu",
+    "kích ứng",
+    "hàng giả",
+    "fake",
+    "không đáng",
+    "phí tiền",
+    "dỏm",
 ]
 
 POSITIVE_HINTS = [
@@ -249,6 +354,7 @@ POSITIVE_HINTS = [
     "chuẩn",
     "10 điểm",
     "tuyệt đối",
+    "tuyệt vời",
     "sẽ ủng hộ",
     "quay lại",
     "ổn áp",
@@ -256,98 +362,107 @@ POSITIVE_HINTS = [
     "chỉn chu",
     "chỉnh chu",
     "dễ thương",
+    "chắc chắn",
+    "bền",
+    "êm ái",
+    "đúng mô tả",
+    "đúng loại",
+    "đủ phụ kiện",
+    "không mùi",
+    "bám sàn",
+    "giá tốt",
 ]
 
 RECOMMENDATION_PLAYBOOK: dict[str, ActionRecommendation] = {
     "Chất lượng sản phẩm": ActionRecommendation(
         priority="Cao",
         area="Kiểm soát chất lượng (QC)",
-        title="Siết chặt QC đường may, khóa kéo và kiểm tra phai màu trước khi xuất kho",
+        title="Siết chặt QC đầu vào & kiểm tra ngoại quan, chức năng trước khi xuất kho",
         concrete_action=(
-            "Thiết lập checklist QC 3 bước cho mỗi lô hàng nhập: kiểm tra độ trơn khóa kéo, "
-            "cắt sạch chỉ thừa quanh cổ/tay áo, và giặt thử 1 mẫu mỗi lô để phát hiện lỗi phai màu hoặc bai cổ."
+            "Thiết lập checklist QC 3 bước cho mỗi lô hàng nhập: kiểm tra độ hoàn thiện bề mặt/linh kiện, "
+            "kiểm tra mùi/vệ sinh hoặc độ bền thực tế trên 1 mẫu ngẫu nhiên mỗi lô, và tách riêng hàng lỗi nhẹ trước khi đóng đơn."
         ),
         copywriting_fix=(
-            "Cam kết rõ trong mô tả: 'Hàng qua kiểm tra chỉ thừa & phụ kiện trước khi đóng gói. "
-            "Hoàn tiền 100% hoặc đổi mới miễn phí trong 7 ngày nếu lỗi đường may, khóa kéo hoặc ra màu.'"
+            "Nêu rõ quy trình kiểm hàng trong mô tả: 'Mỗi sản phẩm được kiểm tra ngoại quan và phụ kiện đi kèm trước khi đóng gói. "
+            "Quý khách vui lòng quay video mở kiện và nhắn shop ngay nếu phát sinh lỗi để được hỗ trợ theo chính sách của sàn.'"
         ),
     ),
     "Kích cỡ / Form dáng": ActionRecommendation(
         priority="Cao",
-        area="Tư vấn & Bảng size",
-        title="Chuẩn hóa bảng size thực tế và gắn nhãn cảnh báo form dáng",
+        area="Thông số & Bảng quy đổi",
+        title="Chuẩn hóa bảng thông số kích thước thực tế ngay trên ảnh số 2",
         concrete_action=(
-            "Đo lại chiều dài áo, rộng vai và vòng ngực thực tế từng size; gắn ghi chú nổi bật ngay trên ảnh số 2 "
-            "về việc form ôm hay form rộng để giảm tối thiểu tỷ lệ khách đặt nhầm và hoàn đơn."
+            "Đo trực tiếp kích thước, độ dày hoặc số đo thực tế từng phân loại; gắn bảng quy đổi dễ hiểu ngay trên ảnh thứ 2 "
+            "kèm ghi chú lưu ý chọn phân loại để giảm tối đa tình trạng khách đặt nhầm hoặc cảm thấy nhỏ/mỏng hơn kỳ vọng."
         ),
         copywriting_fix=(
-            "Lưu ý chọn size: 'Mẫu thiết kế form ôm gọn người — khách thích mặc thoải mái hoặc có bụng vui lòng "
-            "tăng thêm 1 size so với bảng quy đổi chuẩn. Nhắn tin chiều cao + cân nặng để shop chốt size chính xác trong 2 phút.'"
+            "Bổ sung khung lưu ý chọn phân loại: 'Vui lòng đối chiếu bảng thông số thực tế trên ảnh mô tả trước khi đặt. "
+            "Nếu còn phân vân giữa hai phân loại hoặc kích thước, hãy nhắn tin để shop tư vấn đúng nhu cầu sử dụng.'"
         ),
     ),
     "Đóng gói & Bảo quản": ActionRecommendation(
         priority="Cao",
         area="Đóng gói & Vận hành kho",
-        title="Nâng cấp từ túi nilon 1 lớp lên túi zip mờ hoặc hộp carton cứng",
+        title="Gia cố lớp chống sốc và bao bì chịu lực khi vận chuyển xa",
         concrete_action=(
-            "Bổ sung túi zip dày/giấy lót bên trong hoặc hộp carton cho đơn có từ 2 sản phẩm và đơn mua làm quà tặng. "
-            "Chi phí tăng thêm chỉ khoảng 2.000-4.000đ/đơn nhưng loại bỏ gần như toàn bộ đánh giá 1-2 sao vì rách bọc, móp hộp."
+            "Bổ sung lớp xốp nổ, túi bảo vệ dày hoặc hộp carton cứng cho sản phẩm dễ móp méo, rách vỏ hoặc trầy xước. "
+            "Kiểm tra độ kín của băng keo và niêm phong trước khi bàn giao để hạn chế đánh giá 1-2 sao do hư hại lúc vận chuyển."
         ),
         copywriting_fix=(
-            "Đóng gói tiêu chuẩn: 'Sản phẩm được gấp gọn trong túi zip dày chống bụi ẩm, kèm lớp bảo vệ bên ngoài "
-            "chống rách khi vận chuyển xa. Nhận quà tặng vui lòng ghi chú đơn để shop đóng hộp cứng riêng.'"
+            "Ghi rõ quy cách đóng gói: 'Sản phẩm được bọc lớp bảo vệ chống bụi ẩm và hạn chế va đập khi giao xa. "
+            "Khách cần gói làm quà tặng vui lòng ghi chú đơn để kho kiểm tra kỹ bao bì hơn.'"
         ),
     ),
     "Mô tả không đúng thực tế": ActionRecommendation(
         priority="Cao",
         area="Nội dung & Hình ảnh sản phẩm",
-        title="Chụp bổ sung ảnh thật dưới ánh sáng tự nhiên và ghi đúng thành phần vải",
+        title="Bổ sung ảnh chụp thật không filter và ghi đúng thông số chất liệu",
         concrete_action=(
-            "Thêm tối thiểu 2 ảnh chụp bằng điện thoại thường (không filter) kèm video cận cảnh mặt vải trong nhà/ngoài trời. "
-            "Ghi đúng tỷ lệ chất liệu (ví dụ cotton pha poly) thay vì quảng cáo tuyệt đối '100% cotton' hay 'chống nước hoàn toàn'."
+            "Thêm tối thiểu 2 ảnh chụp thực tế bằng điện thoại dưới ánh sáng thường kèm video quay cận chi tiết sản phẩm. "
+            "Mô tả trung thực đúng chất liệu, công dụng và giới hạn sử dụng thay vì khẳng định tuyệt đối dễ gây hụt hẫng khi nhận hàng."
         ),
         copywriting_fix=(
-            "Thông tin minh bạch: 'Ảnh chụp trải sàn & cận vải bằng ánh sáng thật (màu thực tế có thể chênh 3-5% tùy màn hình). "
-            "Chất liệu CVC thoáng khí, co giãn nhẹ, hạn chế nhăn khi giặt máy.'"
+            "Minh bạch hình ảnh & phân loại: 'Shop đính kèm ảnh và video quay thực tế sản phẩm (màu sắc có thể chênh nhẹ tùy ánh sáng màn hình). "
+            "Vui lòng chọn đúng phân loại hiển thị trong giỏ hàng để nhận đúng mẫu cần mua.'"
         ),
     ),
     "Giao hàng & Vận chuyển": ActionRecommendation(
         priority="Cao",
-        area="Xử lý đơn hàng",
-        title="Rút ngắn thời gian bàn giao vận chuyển xuống dưới 24 giờ và đối soát 2 lần trước khi dán mã",
+        area="Xử lý đơn & Kiểm đếm kho",
+        title="Áp dụng đối soát 2 bước trước khi dán vận đơn để chặn giao sai/thiếu",
         concrete_action=(
-            "Áp dụng quy trình quét mã hoặc đối chiếu ảnh đơn trước khi đóng gói để chặn triệt để lỗi giao thiếu/nhầm màu/nhầm size; "
-            "chốt lịch bàn giao đơn cho đơn vị vận chuyển cố định lúc 16h hàng ngày."
+            "Đối chiếu trực tiếp phân loại, số lượng và phụ kiện kèm theo với phiếu in đơn hàng trước khi niêm phong, "
+            "đồng thời tối ưu khung giờ bàn giao cho đơn vị vận chuyển để hạn chế tình trạng chậm đơn hoặc giao nhầm."
         ),
         copywriting_fix=(
-            "Chính sách giao vận: 'Đơn đặt trước 15h được gửi đi ngay trong ngày. Mỗi kiện hàng đều có mã kiểm đếm "
-            "2 bước để đảm bảo đủ số lượng, đúng màu và đúng size.'"
+            "Minh bạch khâu đóng đơn: 'Kho đối soát đúng phân loại và đủ phụ kiện theo đơn đặt trước khi gửi đi. "
+            "Thời gian giao dự kiến hiển thị trực tiếp theo đơn vị vận chuyển bạn chọn trên sàn.'"
         ),
     ),
     "Tư vấn & CSKH": ActionRecommendation(
         priority="Trung bình",
         area="Quy trình chăm sóc khách hàng",
-        title="Tạo bộ kịch bản phản hồi đổi size trong 5 phút và bỏ trả lời tự động vô nghĩa",
+        title="Chuẩn hóa kịch bản phản hồi khiếu nại nhanh và kiểm tra kỹ ghi chú đơn",
         concrete_action=(
-            "Thiết lập tin nhắn nhanh (Quick Reply) cho 3 tình huống nhạy cảm: đổi size, giao thiếu, sản phẩm lỗi. "
-            "Phân ca trực chat khung giờ cao điểm 19h-22h và chủ động hỗ trợ tra cứu vận đơn khi khách báo chậm."
+            "Thiết lập bộ mẫu tin nhắn nhanh cho 3 tình huống phổ biến (giao sai/thiếu, sản phẩm lỗi, hướng dẫn sử dụng), "
+            "phân công đọc ghi chú/dặn dò của khách trước khi gói đơn và bố trí trực chat khung giờ cao điểm buổi tối."
         ),
         copywriting_fix=(
-            "Mẫu phản hồi khi khách chật/lỗi: 'Chào bạn, shop rất tiếc về trải nghiệm này. Bạn giữ nguyên tem mác giúp shop nhé, "
-            "shop tạo đơn đổi size/bù sản phẩm mới ngay hôm nay và hỗ trợ 100% phí vận chuyển.'"
+            "Mẫu phản hồi khi khách báo lỗi/nhầm loại: 'Chào bạn, shop rất tiếc về trải nghiệm chưa trọn vẹn này. "
+            "Bạn vui lòng gửi ảnh/video sản phẩm qua khung chat đơn hàng để shop kiểm tra và hướng dẫn xử lý nhanh theo chính sách.'"
         ),
     ),
     "Giá cả": ActionRecommendation(
         priority="Trung bình",
-        area="Định giá & Định vị",
-        title="Tạo combo ưu đãi và làm rõ giá trị nổi bật để giảm cảm giác đắt khi hết sale",
+        area="Định vị giá trị & Phân loại",
+        title="Làm rõ giá trị khác biệt của sản phẩm và thiết kế phân loại hợp lý",
         concrete_action=(
-            "So sánh giá niêm yết với các đối thủ bán chạy cùng phân khúc chất liệu; triển khai combo 2 chiếc giảm giá "
-            "thay vì giữ mức giá lẻ cao khiến khách mua nguyên giá hụt hẫng."
+            "So sánh mặt bằng giá với đối thủ cùng phân khúc chất lượng; bổ sung ảnh so sánh độ hoàn thiện hoặc gói combo "
+            "phụ kiện hợp lý để người mua thấy rõ lý do mức giá xứng đáng với chất lượng nhận được."
         ),
         copywriting_fix=(
-            "Tối ưu giá trị cảm nhận: 'Combo 2 áo tiết kiệm ngay 15% kèm túi zip bảo quản riêng. Phù hợp mặc đi học, "
-            "đi làm suốt tuần mà không tốn công ủi lại.'"
+            "Nhấn mạnh giá trị nhận được: 'Trọn bộ sản phẩm đi kèm đầy đủ phụ kiện tiêu chuẩn và được kiểm tra trước khi giao. "
+            "Khách mua nhiều phân loại có thể xem thêm gói combo ngay trong giỏ hàng của shop.'"
         ),
     ),
 }
@@ -495,6 +610,15 @@ def classify_batch_gemini(
         "Hãy phân loại TỪNG bình luận trong danh sách JSON dưới đây. "
         "KHÔNG đếm tổng, KHÔNG bỏ sót review_id, KHÔNG tự bịa nội dung ngoài câu chữ khách viết.\n"
         f"Các nhãn hợp lệ (chỉ chọn 1-2 nhãn sát nhất): {categories_text}.\n"
+        "Quy tắc gắn nhãn đa ngành (HẠN CHẾ TỐI ĐA chọn 'Khác'):\n"
+        "- Chất lượng sản phẩm: vật liệu kém, mùi hôi/nhựa, trơn trượt, xẹp lún, bung/rách/nứt/vỡ, hỏng hóc, pin yếu, kích ứng, độ bền, độ êm.\n"
+        "- Mô tả không đúng thực tế: khác ảnh, sai màu, sai loại/mẫu so với mô tả, quảng cáo quá đà, hàng giả/nhái.\n"
+        "- Kích cỡ / Form dáng: size, form, kích thước, độ dày/mỏng, dài/ngắn không khớp kỳ vọng.\n"
+        "- Đóng gói & Bảo quản: rách túi/vỏ, móp hộp, thiếu chống sốc, bẩn/trầy/đổ vỡ do đóng gói.\n"
+        "- Giao hàng & Vận chuyển: giao chậm, ngâm đơn, giao thiếu hàng/phụ kiện, giao nhầm đơn, shipper.\n"
+        "- Tư vấn & CSKH: không rep, thái độ kém, không đọc ghi chú/dặn dò, khó đổi trả/bảo hành.\n"
+        "- Giá cả: đắt, không đáng tiền, hoặc khen giá tốt/hời.\n"
+        "- Khác: CHỈ chọn khi bình luận hoàn toàn chung chung (ví dụ chỉ viết 'rất tệ', 'thất vọng') mà không hề nêu khía cạnh nào trong 7 nhóm trên.\n"
         "Quy tắc cảm xúc:\n"
         "- negative: chê rõ ràng, bức xúc, báo lỗi, 1-2 sao.\n"
         "- neutral: tạm ổn, khen chê lẫn lộn, góp ý nhẹ, thường 3 sao.\n"
@@ -657,8 +781,16 @@ LISTING_SPEC_KEYWORDS = [
     "cotton",
     "vải",
     "kích thước",
+    "độ dày",
     "cm",
+    "mm",
     "kg",
+    "trọng lượng",
+    "dung tích",
+    "công suất",
+    "xuất xứ",
+    "thành phần",
+    "phân loại",
     "thông số",
     "bảng quy đổi",
     "màu",
@@ -678,16 +810,18 @@ LISTING_TRUST_KEYWORDS = [
     "hộp",
     "chống sốc",
     "miễn phí",
+    "video mở",
+    "ảnh thật",
 ]
 
 PAIN_ADDRESS_HINTS: dict[str, list[str]] = {
-    "Chất lượng sản phẩm": ["kiểm tra", "qc", "đường may", "chỉ thừa", "phai màu", "đổi mới"],
-    "Kích cỡ / Form dáng": ["bảng size", "form ôm", "tăng 1 size", "chiều cao", "cân nặng", "đổi size"],
-    "Đóng gói & Bảo quản": ["túi zip", "hộp", "chống sốc", "bọc", "đóng gói"],
-    "Mô tả không đúng thực tế": ["ảnh thật", "ánh sáng", "thành phần", "chênh", "thực tế"],
-    "Giao hàng & Vận chuyển": ["trước 15h", "trong ngày", "kiểm đếm", "giao hàng", "hỏa tốc"],
-    "Tư vấn & CSKH": ["phản hồi", "nhắn tin", "tư vấn", "hỗ trợ", "cskh"],
-    "Giá cả": ["combo", "tiết kiệm", "ưu đãi", "giá", "bảo hành"],
+    "Chất lượng sản phẩm": ["kiểm tra", "qc", "đường may", "chỉ thừa", "phai màu", "đổi mới", "độ bền", "chống trơn", "không mùi", "bảo hành"],
+    "Kích cỡ / Form dáng": ["bảng size", "form ôm", "tăng 1 size", "chiều cao", "cân nặng", "đổi size", "kích thước", "độ dày", "thông số", "cm", "mm"],
+    "Đóng gói & Bảo quản": ["túi zip", "hộp", "chống sốc", "bọc", "đóng gói", "bảo vệ"],
+    "Mô tả không đúng thực tế": ["ảnh thật", "ánh sáng", "thành phần", "chênh", "thực tế", "quay thật", "phân loại"],
+    "Giao hàng & Vận chuyển": ["trước 15h", "trong ngày", "kiểm đếm", "đối soát", "giao hàng", "hỏa tốc", "phụ kiện"],
+    "Tư vấn & CSKH": ["phản hồi", "nhắn tin", "tư vấn", "hỗ trợ", "cskh", "ghi chú"],
+    "Giá cả": ["combo", "tiết kiệm", "ưu đãi", "giá", "bảo hành", "phụ kiện"],
 }
 
 

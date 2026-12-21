@@ -128,7 +128,6 @@ def test_exact_amount_unique_reference_renewal_and_expiry(client, owner):
     after = client.get("/api/quota").json()
     assert after["plan"] == "pro" and after["analysis"]["limit"] == 12
     assert before + 30 * 86400 <= after["plan_expires_at"] <= int(time.time()) + 30 * 86400
-    assert client.post(ORDERS, json=BIZ).status_code == 409
     renewal = order_path(client, {**PRO, "months": 2, "expected_amount_vnd": 298000})
     repeat = {**APPROVAL, "confirmed_amount_vnd": 298000, "transaction_ref": "test-ref-01"}
     assert owner.post(renewal, json=repeat).status_code == 409
@@ -143,6 +142,21 @@ def test_exact_amount_unique_reference_renewal_and_expiry(client, owner):
     for sensitive in (SETTINGS["account_no"], SETTINGS["account_name"], APPROVAL["transaction_ref"]):
         assert sensitive not in audit.text
     assert APPROVAL["transaction_ref"] not in client.get(BILLING).text
+
+    # Pro shop CAN upgrade directly to Business with prorated remaining Pro days
+    upgrade_biz = order_path(client, BIZ)
+    upgrade_start = int(time.time())
+    assert owner.post(upgrade_biz, json={**APPROVAL, "transaction_ref": "TEST-REF-UPG",
+                                         "confirmed_amount_vnd": 399000}).status_code == 200
+    upgraded = client.get("/api/quota").json()
+    assert upgraded["plan"] == "business"
+    # ~90 Pro days prorated by 149/399 (~33.6 days) + 30 new Business days => ~63.6 days
+    expected_min = upgrade_start + 60 * 86400
+    expected_max = upgrade_start + 66 * 86400
+    assert expected_min <= upgraded["plan_expires_at"] <= expected_max
+    # Active Business shop CANNOT downgrade to Pro while Business is active
+    assert client.post(ORDERS, json=PRO).status_code == 409
+
     uid = client.get("/api/auth/me").json()["id"]
     with storage._connect() as db:
         db.execute("UPDATE users SET plan_expires_at=? WHERE id=?", (int(time.time()) - 1, uid))

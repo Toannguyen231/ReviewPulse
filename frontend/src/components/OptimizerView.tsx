@@ -364,7 +364,7 @@ export function OptimizerView({ result, onGoIngest }: OptimizerViewProps) {
                     Đánh giá rủi ro trước khi nhập hàng / đẩy quảng cáo
                   </h3>
                   <p className="mt-0.5 text-xs text-slate-600">
-                    Điểm sức khỏe VOC:{' '}
+                    Điểm sức khỏe đánh giá:{' '}
                     <span className="font-mono-num font-bold text-slate-900">{health.score}/100</span> ({health.label}) — Tỷ lệ tiêu cực{' '}
                     <span className="font-mono-num font-bold text-red-600">
                       {result.kpis.negative_pct.toFixed(1)}%

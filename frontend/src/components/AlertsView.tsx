@@ -259,8 +259,8 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
                     onChange={(e) => setChannel(e.target.value as 'telegram' | 'webhook')}
                     className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-900"
                   >
-                    <option value="telegram">Telegram Bot</option>
-                    <option value="webhook">Webhook HTTPS (Discord / Zalo / n8n)</option>
+                    <option value="telegram">Telegram Bot (Khuyên dùng)</option>
+                    <option value="webhook">Kết nối nâng cao — Webhook HTTPS (Discord / Zalo / n8n)</option>
                   </select>
                 </div>
 
@@ -343,7 +343,7 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
                     htmlFor="webhook-url"
                     className="mb-1 block text-xs font-semibold text-slate-700"
                   >
-                    Webhook URL (chỉ chấp nhận HTTPS công khai)
+                    Đường dẫn Webhook nâng cao (chỉ nhận liên kết HTTPS công khai)
                   </label>
                   <input
                     id="webhook-url"

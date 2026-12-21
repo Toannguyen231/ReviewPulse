@@ -84,7 +84,7 @@ export function CompetitorCompareView({
             : 'Đã có 1 sản phẩm — hãy quét hoặc nạp thêm sản phẩm đối thủ'}
         </h2>
         <p className="mx-auto mt-1 max-w-lg text-sm text-slate-500">
-          Quét sản phẩm của shop bạn và sản phẩm của đối thủ trực tiếp trên Shopee / TikTok Shop bằng Chrome Extension hoặc tải lên file CSV/Excel để hệ thống đối chiếu điểm yếu từng bên.
+          Quét sản phẩm của shop bạn và sản phẩm của đối thủ trực tiếp trên Shopee / TikTok Shop bằng Tiện ích trình duyệt (Edge / Chrome) hoặc tải lên file CSV/Excel để hệ thống đối chiếu điểm yếu từng bên.
         </p>
         <button
           type="button"

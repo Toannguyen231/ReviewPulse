@@ -337,3 +337,86 @@ def test_security_hardening_ssrf_headers_and_cleaner_accuracy(client: TestClient
     ])
     assert [r["review_id"] for r in valid] == ["FP1", "FP2", "FP3"]
     assert spam == []
+
+
+def test_glued_shopee_username_date_cleaning_and_multi_industry_ranking() -> None:
+    from app.schemas import ClassifiedItem
+
+    raw_rows = [
+        {"review_id": "STUB1", "rating": 5, "created_at": "", "comment": "nancy12932025-07-18"},
+        {"review_id": "STUB2", "rating": 1, "created_at": "", "comment": "71w338i_782025-08-15"},
+        {"review_id": "STUB3", "rating": 5, "created_at": "", "comment": "phuongduc20012026-07-21"},
+        {
+            "review_id": "REAL1",
+            "rating": 1,
+            "created_at": "",
+            "comment": "onnhdng2362025-07-09 09:33Hôi mùi cao su và bị trơn trượt, chất lượng rất tệ",
+        },
+        {
+            "review_id": "REAL2",
+            "rating": 2,
+            "created_at": "",
+            "comment": "n*****m2024-07-25 Đúng với mô tả: sai loại, nhắn tin dặn dò shop rồi mà vẫn giao sai",
+        },
+        {
+            "review_id": "PROSE1",
+            "rating": 2,
+            "created_at": "",
+            "comment": "Ngày 2025-07-18 đặt pin dự phòng nhưng sạc không vào và pin yếu tụt rất nhanh",
+        },
+    ]
+
+    valid, spam = filter_spam_reviews(raw_rows)
+    assert [s["review_id"] for s in spam] == ["STUB1", "STUB2", "STUB3"]
+    assert all("chỉ chấm sao" in s["reason"] for s in spam)
+
+    valid_by_id = {r["review_id"]: r for r in valid}
+    assert set(valid_by_id.keys()) == {"REAL1", "REAL2", "PROSE1"}
+    assert valid_by_id["REAL1"]["created_at"] == "2025-07-09"
+    assert valid_by_id["REAL1"]["comment"].startswith("Hôi mùi cao su")
+    assert valid_by_id["REAL2"]["created_at"] == "2024-07-25"
+    assert valid_by_id["REAL2"]["comment"].startswith("Đúng với mô tả: sai loại")
+    # Normal Vietnamese prose starting with "Ngày 2025-07-18" must NOT be stripped
+    assert valid_by_id["PROSE1"]["comment"].startswith("Ngày 2025-07-18")
+
+    # Multi-industry demo classification must map yoga mat / electronics defects accurately (not 'Khác')
+    classified_demo = {item.review_id: item for item in classify_batch_demo(valid)}
+    assert "Chất lượng sản phẩm" in classified_demo["REAL1"].categories
+    assert "Chất lượng sản phẩm" in classified_demo["PROSE1"].categories
+    assert "Khác" not in classified_demo["REAL2"].categories
+
+    # Actionable pain points take precedence over 'Khác' for #1 Pain Point KPI
+    synthetic_rows = [
+        {"review_id": f"K{i}", "rating": 1, "comment": "Rất thất vọng về trải nghiệm mua này"}
+        for i in range(4)
+    ] + [
+        {"review_id": "Q1", "rating": 1, "comment": "Thảm mùi hôi và trơn trượt quá"},
+        {"review_id": "Q2", "rating": 1, "comment": "Thảm nhanh xẹp lún sau vài buổi tập"},
+    ]
+    synthetic_classified = {
+        f"K{i}": ClassifiedItem(
+            review_id=f"K{i}",
+            sentiment="negative",
+            categories=["Khác"],
+            key_quote="Rất thất vọng",
+            summary_point="Chê chung chung",
+        )
+        for i in range(4)
+    }
+    synthetic_classified["Q1"] = ClassifiedItem(
+        review_id="Q1",
+        sentiment="negative",
+        categories=["Chất lượng sản phẩm"],
+        key_quote="Thảm mùi hôi và trơn trượt quá",
+        summary_point="Lỗi chất lượng",
+    )
+    synthetic_classified["Q2"] = ClassifiedItem(
+        review_id="Q2",
+        sentiment="negative",
+        categories=["Chất lượng sản phẩm"],
+        key_quote="Thảm nhanh xẹp lún",
+        summary_point="Lỗi chất lượng",
+    )
+    agg = aggregate_results(len(synthetic_rows), synthetic_rows, [], synthetic_classified)
+    assert agg["kpis"]["top_pain_point"] == "Chất lượng sản phẩm"
+    assert agg["kpis"]["top_pain_point_count"] == 2

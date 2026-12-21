@@ -264,8 +264,9 @@ def aggregate_results(
         for key in ("positive", "neutral", "negative")
     ]
 
-    if pain_points:
-        top_pain = pain_points[0]
+    actionable_pains = [p for p in pain_points if p["category"] != "Khác"]
+    top_pain = actionable_pains[0] if actionable_pains else (pain_points[0] if pain_points else None)
+    if top_pain is not None:
         top_pain_name = top_pain["category"]
         top_pain_count = top_pain["count"]
         top_pain_pct = top_pain["percentage"]

@@ -20,15 +20,86 @@
     /^xem thêm\b/i,
   ];
 
-  const DATE_TIME_RE = /\b20\d{2}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\b/g;
-  const DATE_ISO_RE = /\b(20\d{2}-\d{2}-\d{2})\b/;
+  const DATE_TIME_RE = /20[12]\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:\s+\d{2}:\d{2})?(?!\d)/g;
+  const DATE_ISO_RE = /(20[12]\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))(?!\d)/;
+  const LEADING_USER_DATE_RE =
+    /^\s*(?:(?:[A-Za-z0-9._*@\-]{2,48}\s+)|(?:[^\s]{1,48}?))?(20[12]\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))(?:\s+\d{2}:\d{2})?(?:\s*\|\s*)?/;
+  const DATE_LINE_START_RE = /^20[12]\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:\s+\d{2}:\d{2})?(?!\d)/;
   const DATE_VN_RE = /\b(\d{1,2}[/-]\d{1,2}[/-]20\d{2})\b/;
   const VIDEO_DURATION_RE = /\b\d{1,2}:\d{2}\b/g;
   const VARIANT_RE = /Phân loại(?:\s+hàng)?\s*:\s*([^\n|]+)/i;
   const ARIA_RATING_RE = /\b([1-5])\s*(?:sao|star|\/\s*5|trên\s*5)/i;
+  const BLOCK_TAGS = new Set([
+    'DIV', 'P', 'LI', 'BR', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'TR', 'UL', 'OL',
+    'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+  ]);
 
   function cleanText(raw) {
     return (raw || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function extractBlockText(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.nodeValue || '';
+    if (node.nodeType !== 1) return '';
+    const tag = (node.tagName || '').toUpperCase();
+    if (tag === 'BR') return '\n';
+    const children = node.childNodes;
+    if (!children || children.length === 0) return node.textContent || '';
+    let out = '';
+    for (let i = 0; i < children.length; i += 1) {
+      out += extractBlockText(children[i]);
+    }
+    return BLOCK_TAGS.has(tag) ? `\n${out}\n` : out;
+  }
+
+  function normalizeExtractedLines(rawText) {
+    const rawLines = String(rawText || '')
+      .split(/\r?\n+/)
+      .map((line) => cleanText(line))
+      .filter(Boolean);
+    if (rawLines.length === 0) return '';
+
+    // Drop a leading Shopee author line when followed immediately by a timestamp line
+    let lines = rawLines;
+    if (
+      lines.length >= 2 &&
+      DATE_LINE_START_RE.test(lines[1]) &&
+      lines[0].length <= 45 &&
+      !/[.!?:]/.test(lines[0])
+    ) {
+      lines = lines.slice(1);
+    }
+
+    const cleanedLines = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      let line = lines[i];
+      if (NOISE_PATTERNS.some((re) => re.test(line))) continue;
+      if (i === 0) {
+        line = line.replace(LEADING_USER_DATE_RE, '');
+      }
+      line = line
+        .replace(VARIANT_RE, '')
+        .replace(DATE_TIME_RE, '')
+        .replace(DATE_VN_RE, '')
+        .replace(VIDEO_DURATION_RE, '')
+        .replace(/^\s*\|\s*|\s*\|\s*$/g, '')
+        .replace(/\|\s*/g, ' ')
+        .trim();
+      line = cleanText(line);
+      if (!line) continue;
+      if (NOISE_PATTERNS.some((re) => re.test(line))) continue;
+      if (/^\d{1,3}$/.test(line)) continue;
+      cleanedLines.push(line);
+    }
+
+    if (cleanedLines.length === 0) return '';
+    let combined = cleanedLines[0];
+    for (let i = 1; i < cleanedLines.length; i += 1) {
+      const sep = /[.!?;:…]$/.test(combined) ? ' ' : '. ';
+      combined += sep + cleanedLines[i];
+    }
+    return cleanText(combined.replace(/\s+\d{1,3}$/, ''));
   }
 
   function isVisible(el) {
@@ -228,8 +299,9 @@
     const explicit = card.querySelector(
       '[data-rp-comment], [itemprop="reviewBody"], [class*="rating__content"], [class*="comment-text"]',
     );
-    if (explicit && cleanText(explicit.textContent)) {
-      return cleanText(explicit.textContent);
+    if (explicit) {
+      const explicitText = normalizeExtractedLines(extractBlockText(explicit));
+      if (explicitText) return explicitText;
     }
 
     const clone = card.cloneNode(true);
@@ -268,16 +340,7 @@
       }
     });
 
-    let text = cleanText(clone.textContent);
-    text = text
-      .replace(VARIANT_RE, '')
-      .replace(DATE_TIME_RE, '')
-      .replace(DATE_VN_RE, '')
-      .replace(VIDEO_DURATION_RE, '')
-      .replace(/\|\s*/g, ' ')
-      .replace(/\s+\d{1,3}$/, '')
-      .trim();
-    return cleanText(text);
+    return normalizeExtractedLines(extractBlockText(clone));
   }
 
   function parseCard(card) {

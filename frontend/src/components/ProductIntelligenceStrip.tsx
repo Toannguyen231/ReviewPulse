@@ -223,7 +223,7 @@ export function ProductIntelligenceStrip({
 
           {!hasRatedReviews ? (
             <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-3 py-6 text-center text-xs text-slate-500">
-              Bộ dữ liệu này không có cột số sao (1-5). Hãy dùng Chrome Extension hoặc file CSV có cột{' '}
+              Bộ dữ liệu này không có cột số sao (1-5). Hãy dùng Tiện ích trình duyệt (Edge / Chrome) hoặc file CSV có cột{' '}
               <span className="font-mono-num font-semibold">rating</span> để xem phân bổ sao.
             </div>
           ) : (

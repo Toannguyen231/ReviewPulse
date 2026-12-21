@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import QRCode from 'qrcode';
 import {
   ArrowRight,
   Building2,
@@ -8,10 +9,12 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Download,
   Gift,
   Landmark,
   Layers,
   Loader2,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -33,6 +36,7 @@ import type {
   PromoPreviewResponse,
 } from '../types';
 import { currency, errorText, localTime, orderState, planName } from '../utils/billing';
+import { buildVietQrPayload } from '../utils/vietqr';
 import { type ConfirmDetailRow, useUiFeedback } from './UiFeedback';
 
 const plans: PlanId[] = ['free', 'pro', 'business'];
@@ -75,6 +79,41 @@ const PLAN_PRESENTATION: Record<
 function TransferInstructions({ order }: { order: BillingOrderItem }) {
   const { toast } = useUiFeedback();
   const [copiedField, setCopiedField] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
+  const vietQr = useMemo(
+    () =>
+      buildVietQrPayload({
+        bankId: order.bank_id,
+        accountNo: order.account_no,
+        amountVnd: order.amount_vnd,
+        memo: order.order_code,
+      }),
+    [order.bank_id, order.account_no, order.amount_vnd, order.order_code],
+  );
+
+  useEffect(() => {
+    let active = true;
+    if (!vietQr) {
+      setQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(vietQr.payload, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 260,
+      color: { dark: '#0F172A', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [vietQr]);
 
   async function copy(fieldKey: string, label: string, value: string) {
     try {
@@ -89,8 +128,23 @@ function TransferInstructions({ order }: { order: BillingOrderItem }) {
     }
   }
 
+  function downloadQr() {
+    if (!qrDataUrl) return;
+    const link = document.createElement('a');
+    link.href = qrDataUrl;
+    link.download = `VietQR-${order.order_code}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    toast.success('Đã tải ảnh mã VietQR', `Mở app ngân hàng và chọn quét QR từ ảnh ${order.order_code}.`);
+  }
+
   const rows: Array<{ key: string; label: string; value: string; toCopy?: string; highlight?: boolean }> = [
-    { key: 'bank', label: 'Ngân hàng thụ hưởng', value: order.bank_id },
+    {
+      key: 'bank',
+      label: 'Ngân hàng thụ hưởng',
+      value: vietQr ? `${vietQr.bank.shortName} (${order.bank_id})` : order.bank_id,
+    },
     { key: 'name', label: 'Chủ tài khoản', value: order.account_name },
     { key: 'acc', label: 'Số tài khoản', value: order.account_no, toCopy: order.account_no },
     {
@@ -102,7 +156,7 @@ function TransferInstructions({ order }: { order: BillingOrderItem }) {
     },
     {
       key: 'code',
-      label: 'Nội dung chuyển khoản (bắt buộc)',
+      label: 'Nội dung chuyển khoản (tự điền khi quét QR)',
       value: order.order_code,
       toCopy: order.order_code,
       highlight: true,
@@ -119,7 +173,7 @@ function TransferInstructions({ order }: { order: BillingOrderItem }) {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-bold text-slate-900 sm:text-base">
-                Hướng dẫn chuyển khoản kích hoạt gói {planName[order.target_plan]}
+                Quét mã VietQR kích hoạt gói {planName[order.target_plan]}
               </h2>
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
                 <Clock size={12} aria-hidden="true" /> Đang chờ đối soát
@@ -143,9 +197,19 @@ function TransferInstructions({ order }: { order: BillingOrderItem }) {
       {/* 3-Step Visual Progress Bar */}
       <div className="grid grid-cols-1 gap-2 border-b border-slate-100 bg-slate-50/70 px-5 py-3 text-xs sm:grid-cols-3">
         {[
-          { step: '01', text: 'Mở ứng dụng Ngân hàng trên điện thoại' },
-          { step: '02', text: 'Sao chép chính xác Số tài khoản, Số tiền & Mã đơn' },
-          { step: '03', text: 'Hệ thống đối soát & tự động mở khóa hạn mức' },
+          {
+            step: '01',
+            text: vietQr
+              ? 'Mở ứng dụng Ngân hàng và quét mã VietQR bên dưới'
+              : 'Mở ứng dụng Ngân hàng trên điện thoại',
+          },
+          {
+            step: '02',
+            text: vietQr
+              ? 'Đối chiếu tên chủ tài khoản, số tiền & mã đơn đã tự điền sẵn'
+              : 'Sao chép chính xác Số tài khoản, Số tiền & Mã đơn',
+          },
+          { step: '03', text: 'Xác nhận chuyển khoản — Quản trị viên đối soát & mở khóa gói' },
         ].map((s) => (
           <div key={s.step} className="flex items-center gap-2 text-slate-700">
             <span className="font-mono-num inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-blue-100 text-[11px] font-bold text-[var(--color-primary)]">
@@ -156,68 +220,125 @@ function TransferInstructions({ order }: { order: BillingOrderItem }) {
         ))}
       </div>
 
-      <div className="grid gap-5 p-5 lg:grid-cols-[1.45fr_1fr]">
-        <dl className="divide-y divide-slate-200/80 rounded-xl border border-slate-200 bg-slate-50/80 px-4 text-sm">
-          {rows.map((row) => {
-            const isCopied = copiedField === row.key;
-            return (
-              <div
-                key={row.key}
-                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-3"
-              >
-                <dt className="text-xs font-medium text-slate-600">{row.label}</dt>
-                <dd className="flex min-w-0 items-center gap-2">
-                  <span
-                    className={`font-mono-num select-all break-all font-bold ${
-                      row.highlight ? 'text-base text-[var(--color-primary)]' : 'text-slate-900'
-                    }`}
-                  >
-                    {row.value}
-                  </span>
-                  {row.toCopy && (
-                    <button
-                      type="button"
-                      aria-label={`Sao chép ${row.label.toLowerCase()}`}
-                      onClick={() => copy(row.key, row.label, row.toCopy!)}
-                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                        isCopied
-                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                          : 'border-slate-200 bg-white text-blue-800 hover:bg-blue-50'
-                      }`}
-                    >
-                      {isCopied ? (
-                        <>
-                          <Check size={13} aria-hidden="true" />
-                          <span>Đã chép</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={13} aria-hidden="true" />
-                          <span>Chép</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
+      <div
+        className={`grid gap-5 p-5 ${vietQr ? 'lg:grid-cols-[290px_1fr]' : 'lg:grid-cols-[1.45fr_1fr]'}`}
+      >
+        {vietQr && (
+          <div className="flex flex-col items-center justify-between rounded-2xl border border-blue-200/80 bg-gradient-to-b from-blue-50/50 via-white to-slate-50/70 p-4 text-center">
+            <div className="flex items-center gap-1.5 text-xs font-bold tracking-wide text-[var(--color-primary)] uppercase">
+              <QrCode className="size-4" aria-hidden="true" />
+              <span>VietQR · NAPAS 247</span>
+            </div>
 
-        <div className="flex flex-col justify-between rounded-xl border border-slate-200/80 bg-white p-4 text-xs leading-relaxed text-slate-700 sm:text-sm">
-          <div className="space-y-2">
-            <p className="flex items-center gap-1.5 font-bold text-slate-900">
-              <ShieldCheck className="size-4 text-emerald-700" aria-hidden="true" />
-              Lưu ý để kích hoạt nhanh nhất
+            <div className="my-3 rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs">
+              {qrDataUrl ? (
+                <img
+                  src={qrDataUrl}
+                  alt={`Mã VietQR chuyển khoản ${currency(order.amount_vnd)} cho đơn ${order.order_code}`}
+                  width={220}
+                  height={220}
+                  className="h-[220px] w-[220px] rounded-lg"
+                />
+              ) : (
+                <div className="flex h-[220px] w-[220px] items-center justify-center text-xs text-slate-500">
+                  <Loader2 className="mr-1.5 size-4 animate-spin" aria-hidden="true" />
+                  Đang tạo mã QR…
+                </div>
+              )}
+            </div>
+
+            <div className="w-full space-y-2">
+              <p className="font-mono-num text-base font-extrabold text-[var(--color-primary)]">
+                {currency(order.amount_vnd)}
+              </p>
+              <p className="text-[11px] leading-relaxed text-slate-600">
+                Tự điền sẵn STK <strong>{vietQr.bank.shortName}</strong>, đúng số tiền và mã đơn{' '}
+                <strong className="font-mono-num text-slate-900">{order.order_code}</strong>.
+              </p>
+              <button
+                type="button"
+                disabled={!qrDataUrl}
+                onClick={downloadQr}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-blue-50 disabled:opacity-50"
+              >
+                <Download size={14} aria-hidden="true" />
+                <span>Tải ảnh QR để quét trên điện thoại</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-col justify-between gap-4">
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-4 pt-3 pb-1">
+            <p className="mb-1 text-xs font-bold tracking-wide text-slate-700 uppercase">
+              {vietQr
+                ? 'Thông tin đối chiếu (hoặc chép tay nếu không quét QR)'
+                : 'Thông tin chuyển khoản'}
             </p>
-            <p>
-              Kiểm tra đúng tên chủ tài khoản nhận tiền trước khi xác nhận. Nội dung chuyển khoản cần ghi chính xác mã{' '}
-              <strong className="font-mono-num text-slate-900">{order.order_code}</strong> để đối soát không bị trễ.
+            <dl className="divide-y divide-slate-200/80 text-sm">
+              {rows.map((row) => {
+                const isCopied = copiedField === row.key;
+                return (
+                  <div
+                    key={row.key}
+                    className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2.5"
+                  >
+                    <dt className="text-xs font-medium text-slate-600">{row.label}</dt>
+                    <dd className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`font-mono-num select-all break-all font-bold ${
+                          row.highlight ? 'text-base text-[var(--color-primary)]' : 'text-slate-900'
+                        }`}
+                      >
+                        {row.value}
+                      </span>
+                      {row.toCopy && (
+                        <button
+                          type="button"
+                          aria-label={`Sao chép ${row.label.toLowerCase()}`}
+                          onClick={() => copy(row.key, row.label, row.toCopy!)}
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                            isCopied
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-200 bg-white text-blue-800 hover:bg-blue-50'
+                          }`}
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check size={13} aria-hidden="true" />
+                              <span>Đã chép</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={13} aria-hidden="true" />
+                              <span>Chép</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </div>
+
+          <div className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200/80 bg-white p-4 text-xs leading-relaxed text-slate-700">
+            <div className="space-y-1.5">
+              <p className="flex items-center gap-1.5 font-bold text-slate-900">
+                <ShieldCheck className="size-4 text-emerald-700" aria-hidden="true" />
+                Lưu ý kiểm tra trước khi bấm Chuyển tiền
+              </p>
+              <p>
+                Sau khi quét mã QR, hãy đối chiếu đúng tên chủ tài khoản{' '}
+                <strong className="text-slate-900">{order.account_name}</strong> và giữ nguyên nội dung{' '}
+                <strong className="font-mono-num text-slate-900">{order.order_code}</strong> để Quản trị viên xác nhận nhanh nhất.
+              </p>
+            </div>
+            <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950">
+              Nếu bạn đã hoàn tất chuyển khoản, vui lòng chờ Quản trị viên đối soát (trang này tự cập nhật khi bạn quay lại). Không chuyển khoản lặp lại lần hai.
             </p>
           </div>
-          <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950">
-            Nếu bạn đã hoàn tất chuyển khoản, vui lòng chờ Quản trị viên xác nhận (trang này sẽ tự cập nhật khi bạn quay lại). Không chuyển khoản lặp lại lần hai.
-          </p>
         </div>
       </div>
     </section>
@@ -350,19 +471,49 @@ export function BillingView() {
     };
   }
 
+  function calcProProration() {
+    if (!data || data.current_plan !== 'pro' || data.plan_expires_at <= 0 || data.business_price_vnd <= 0) {
+      return { remainingProDays: 0, convertedBizDays: 0 };
+    }
+    const remainingSec = Math.max(0, data.plan_expires_at - Math.floor(Date.now() / 1000));
+    const remainingProDays = Math.floor(remainingSec / 86400);
+    const ratio = Math.min(1, data.pro_price_vnd / data.business_price_vnd);
+    const convertedBizDays = Math.round((remainingSec * ratio) / 86400);
+    return { remainingProDays, convertedBizDays };
+  }
+
   async function order(target: 'pro' | 'business', amount: number, promoCode: string, discountVnd: number) {
     if (pending || !data?.checkout_available || creating || loading) return;
     const cap = data.plans[target];
+    const isUpgradeFromPro = data.current_plan === 'pro' && target === 'business';
+    const { remainingProDays, convertedBizDays } = isUpgradeFromPro
+      ? calcProProration()
+      : { remainingProDays: 0, convertedBizDays: 0 };
+    const newTermDays = months * data.term_days;
     const details: ConfirmDetailRow[] = [
       { label: 'Gói dịch vụ', value: `Gói ${planName[target]}` },
       {
-        label: 'Thời hạn đăng ký',
-        value: `${months} tháng (${months * data.term_days} ngày)`,
+        label: 'Thời hạn đăng ký mới',
+        value: `${months} tháng (${newTermDays} ngày)`,
         mono: true,
       },
+      ...(isUpgradeFromPro && convertedBizDays > 0
+        ? [
+            {
+              label: 'Quy đổi từ gói Pro còn dư',
+              value: `+${convertedBizDays} ngày (từ ~${remainingProDays} ngày Pro)`,
+              mono: true,
+            },
+            {
+              label: 'Tổng hạn Business dự kiến',
+              value: `${newTermDays + convertedBizDays} ngày`,
+              mono: true,
+            },
+          ]
+        : []),
       {
         label: 'Hạn mức mỗi ngày',
-        value: `${cap.analysis} báo cáo · ${cap.tools} lượt Vision & Viết lại`,
+        value: `${cap.analysis} báo cáo · ${cap.tools} lượt Soi ảnh & Viết mô tả`,
       },
     ];
     if (promoCode && discountVnd > 0) {
@@ -382,12 +533,13 @@ export function BillingView() {
     const accepted = await confirm({
       tone: 'primary',
       title: `Xác nhận tạo đơn nâng cấp ${planName[target]}`,
-      description:
-        'Hệ thống sẽ cấp một mã đơn chuyển khoản riêng cho shop của bạn. Gói mua trả trước theo chu kỳ, không tự động trừ tiền thẻ.',
+      description: isUpgradeFromPro
+        ? 'Tài khoản sẽ chuyển lên Business ngay khi đối soát xong. Số ngày gói Pro còn dư được tự động quy đổi theo tỷ lệ giá và cộng thêm vào hạn mới.'
+        : 'Hệ thống sẽ cấp một mã đơn chuyển khoản riêng cho shop của bạn. Gói mua trả trước theo chu kỳ, không tự động trừ tiền thẻ.',
       details,
       footnote:
-        'Sau khi bấm Tạo đơn, thông tin số tài khoản ngân hàng và mã nội dung chuyển khoản sẽ hiển thị ngay trên màn hình này.',
-      confirmLabel: 'Tạo đơn & Xem thông tin chuyển khoản',
+        'Sau khi bấm Tạo đơn, mã VietQR động và thông tin đối chiếu sẽ hiển thị ngay trên màn hình này.',
+      confirmLabel: 'Tạo đơn & Xem mã VietQR',
       cancelLabel: 'Xem lại gói',
     });
     if (!accepted) return;
@@ -475,7 +627,7 @@ export function BillingView() {
                         </strong>{' '}
                         báo cáo/ngày &{' '}
                         <strong className="font-mono-num text-slate-900">{currentCaps.tools}</strong>{' '}
-                        lượt Vision/Viết lại
+                        lượt Soi ảnh & Viết mô tả
                       </span>
                     </>
                   )}
@@ -596,7 +748,7 @@ export function BillingView() {
               <div>
                 <p className="font-bold">
                   {data.payments_enabled
-                    ? 'Hệ thống đang tạm ngưng tạo đơn mới trong lúc bảo trì hạn mức Gemini.'
+                    ? 'Hệ thống đang tạm ngưng tạo đơn mới trong lúc bảo trì hạn mức AI.'
                     : 'Cổng nhận chuyển khoản đang tạm đóng để bảo trì/cấu hình.'}
                 </p>
                 <p className="mt-0.5 text-xs text-amber-900">
@@ -625,7 +777,7 @@ export function BillingView() {
                   Chọn gói phù hợp với quy mô gian hàng
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Mọi gói đều bao gồm Chrome Extension quét đánh giá, bộ lọc bình luận nhận xu và cảnh báo Telegram.
+                  Mọi gói đều bao gồm Tiện ích trình duyệt (Edge / Chrome) quét đánh giá, bộ lọc bình luận nhận xu và cảnh báo Telegram.
                 </p>
               </div>
 
@@ -670,9 +822,9 @@ export function BillingView() {
                 const quote = calcPlanQuote(plan, price);
                 const cap = data.plans[plan];
                 const freeCap = data.plans.free;
-                const switchBlocked = data.current_plan !== 'free' && !current;
+                const isDowngrade = data.current_plan === 'business' && plan === 'pro';
                 const allowed =
-                  plan !== 'free' && !switchBlocked && !pending && data.checkout_available;
+                  plan !== 'free' && !isDowngrade && !pending && data.checkout_available;
 
                 const label =
                   plan === 'free'
@@ -683,8 +835,8 @@ export function BillingView() {
                       ? 'Đang tạm khóa đặt mua'
                       : pending
                         ? 'Đang có đơn chờ duyệt'
-                        : switchBlocked
-                          ? 'Liên hệ Admin để đổi gói'
+                        : isDowngrade
+                          ? 'Đang dùng gói cao hơn'
                           : current
                             ? `Gia hạn thêm ${months} tháng`
                             : `Nâng cấp lên ${planName[plan]}`;
@@ -776,7 +928,7 @@ export function BillingView() {
                           />
                           <span>
                             <strong className="font-mono-num text-slate-900">{cap.tools}</strong>{' '}
-                            lượt Soi ảnh lỗi Vision & Viết lại SEO / ngày
+                            lượt Soi ảnh lỗi & Viết lại mô tả SEO / ngày
                           </span>
                         </li>
                         <li className="flex items-start gap-2.5">
@@ -808,6 +960,22 @@ export function BillingView() {
                       </ul>
 
                       {/* Cycle Total & CTA */}
+                      {plan === 'business' &&
+                        data.current_plan === 'pro' &&
+                        (() => {
+                          const { remainingProDays, convertedBizDays } = calcProProration();
+                          if (convertedBizDays <= 0) return null;
+                          return (
+                            <div className="mb-2.5 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] leading-relaxed text-emerald-900">
+                              Lên Business ngay khi duyệt · <strong>+{convertedBizDays} ngày</strong> quy đổi từ ~{remainingProDays} ngày Pro còn dư (tổng{' '}
+                              <strong className="font-mono-num">
+                                {months * data.term_days + convertedBizDays} ngày
+                              </strong>
+                              ).
+                            </div>
+                          );
+                        })()}
+
                       {plan !== 'free' ? (
                         <div className="mb-3 flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs">
                           <span className="font-medium text-slate-600">
@@ -858,7 +1026,7 @@ export function BillingView() {
             </div>
 
             <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3 text-xs leading-relaxed text-slate-600">
-              <strong>Chính sách minh bạch:</strong> Gói tính theo chu kỳ {data.term_days} ngày/tháng, không tự động trừ tiền gia hạn. Gia hạn cùng gói được cộng dồn trực tiếp vào ngày hết hạn hiện tại. Hạn mức ngày tự cấp mới lúc <strong>00:00 (UTC+7)</strong>; khi hết lượt ngày, bạn vẫn tiếp tục phân tích được bằng Bộ phân tích tiêu chuẩn miễn phí.
+              <strong>Chính sách minh bạch:</strong> Gói tính theo chu kỳ {data.term_days} ngày/tháng, không tự động trừ tiền gia hạn. Gia hạn cùng gói được cộng dồn trực tiếp vào ngày hết hạn hiện tại; nâng cấp từ Pro lên Business sẽ tự động quy đổi số ngày Pro còn dư theo tỷ lệ giá. Hạn mức ngày tự cấp mới lúc <strong>00:00 (UTC+7)</strong>; khi hết lượt ngày, bạn vẫn tiếp tục phân tích được bằng Bộ phân tích tiêu chuẩn miễn phí.
             </div>
           </section>
 
