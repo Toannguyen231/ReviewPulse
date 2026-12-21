@@ -1,9 +1,11 @@
 import type {
   AdminAuditEntry,
+  AdminCreateUserInput,
   AdminOverviewResponse,
   AdminSystemSettings,
   OrderDecision,
   AdminUpdateUserInput,
+  AdminUserDetailResponse,
   AdminUserItem,
   AlertConfigInput,
   AlertConfigResponse,
@@ -253,7 +255,7 @@ function buildFormData(payload: AnalyzePayload): FormData {
 export async function fetchHealth(): Promise<HealthResponse> {
   const res = await apiFetch('/health');
   if (!res.ok) {
-    throw new Error('Không thể kết nối tới máy chủ phân tích backend.');
+    throw new Error('Không thể kết nối tới máy chủ hệ thống.');
   }
   return res.json() as Promise<HealthResponse>;
 }
@@ -261,7 +263,7 @@ export async function fetchHealth(): Promise<HealthResponse> {
 export async function fetchSessionResult(sessionId: string): Promise<AnalysisResult> {
   const res = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}`);
   if (!res.ok) {
-    let message = 'Không tìm thấy phiên phân tích này (có thể server vừa khởi động lại).';
+    let message = 'Không tìm thấy báo cáo phân tích này hoặc báo cáo đã bị xóa.';
     try {
       const errJson = (await res.json()) as { detail?: string };
       if (errJson.detail) {
@@ -317,7 +319,7 @@ export const runAnalysisStream = withQuotaRefresh(async (
     for (const rawLine of lines) {
       const line = rawLine.trim();
       if (!line) continue;
-      const evt = JSON.parse(line) as {
+      let evt: {
         type: 'progress' | 'result' | 'error';
         step?: string;
         progress?: number;
@@ -326,6 +328,11 @@ export const runAnalysisStream = withQuotaRefresh(async (
         batch_total?: number;
         data?: AnalysisResult;
       };
+      try {
+        evt = JSON.parse(line);
+      } catch {
+        throw new Error('Kết nối bị gián đoạn khi đang nhận dữ liệu phân tích. Vui lòng thử lại.');
+      }
 
       if (evt.type === 'error') {
         throw new Error(evt.message ?? 'Có lỗi xảy ra trong quá trình phân tích.');
@@ -353,11 +360,16 @@ export const runAnalysisStream = withQuotaRefresh(async (
   }
 
   if (buffer.trim()) {
-    const lastEvt = JSON.parse(buffer.trim()) as {
+    let lastEvt: {
       type: string;
       message?: string;
       data?: AnalysisResult;
     };
+    try {
+      lastEvt = JSON.parse(buffer.trim());
+    } catch {
+      throw new Error('Kết nối bị gián đoạn trước khi hoàn tất phân tích. Vui lòng thử lại.');
+    }
     if (lastEvt.type === 'result' && lastEvt.data) {
       finalResult = lastEvt.data;
     } else if (lastEvt.type === 'error') {
@@ -430,14 +442,14 @@ export function downloadMarkdownReport(result: AnalysisResult): void {
   const lines: string[] = [
     '# Báo Cáo Phân Tích ReviewPulse VN',
     '',
-    `- **Công nghệ phân tích:** ${result.mode === 'gemini_live' ? 'Gemini' : 'Phân tích cơ bản'}`,
-    `- **Tổng review nạp vào:** ${result.kpis.total_reviews}`,
-    `- **Review hợp lệ sau lọc:** ${result.kpis.valid_reviews}`,
-    `- **Review rác đã lọc:** ${result.kpis.spam_filtered_count} (${result.kpis.spam_filtered_pct}%)`,
+    `- **Chế độ phân tích:** ${result.mode === 'gemini_live' ? 'Trợ lý AI chuyên sâu' : 'Phân tích tiêu chuẩn'}`,
+    `- **Tổng đánh giá nạp vào:** ${result.kpis.total_reviews}`,
+    `- **Đánh giá hợp lệ sau lọc:** ${result.kpis.valid_reviews}`,
+    `- **Đánh giá rác đã lọc:** ${result.kpis.spam_filtered_count} (${result.kpis.spam_filtered_pct}%)`,
     `- **Đánh giá tiêu cực:** ${result.kpis.negative_count} (${result.kpis.negative_pct}%)`,
     `- **Lỗi nghiêm trọng nhất:** ${result.kpis.top_pain_point} (${result.kpis.top_pain_point_count} lượt - ${result.kpis.top_pain_point_pct}%)`,
     '',
-    '## 1. Thống kê nhóm vấn đề khách phàn nàn (Python tự đếm)',
+    '## 1. Thống kê nhóm vấn đề khách phàn nàn (Hệ thống tổng hợp chính xác)',
     '',
     '| Nhóm vấn đề | Số lượt | Tỷ lệ trên review hợp lệ |',
     '| --- | ---: | ---: |',
@@ -556,7 +568,8 @@ export async function saveAlertConfig(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error('Không thể lưu cấu hình cảnh báo.');
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể lưu cấu hình cảnh báo.');
   }
   return res.json() as Promise<AlertConfigResponse>;
 }
@@ -676,6 +689,31 @@ export async function fetchAdminUsers(
   return res.json() as Promise<AdminUserItem[]>;
 }
 
+export async function adminCreateUser(
+  payload: AdminCreateUserInput,
+): Promise<AdminUserItem> {
+  const res = await apiFetch('/admin/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể tạo tài khoản shop mới.');
+  }
+  window.dispatchEvent(new Event(adminStateChanged));
+  return res.json() as Promise<AdminUserItem>;
+}
+
+export async function fetchAdminUserDetail(userId: string): Promise<AdminUserDetailResponse> {
+  const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}/detail`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể tải hồ sơ chi tiết shop.');
+  }
+  return res.json() as Promise<AdminUserDetailResponse>;
+}
+
 export async function adminUpdateUser(
   userId: string,
   payload: AdminUpdateUserInput,
@@ -690,6 +728,59 @@ export async function adminUpdateUser(
     throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể cập nhật người dùng.');
   }
   window.dispatchEvent(new Event(quotaChanged));
+  window.dispatchEvent(new Event(adminStateChanged));
+}
+
+export async function adminResetUserPassword(
+  userId: string,
+  newPassword: string,
+): Promise<void> {
+  const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ new_password: newPassword }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể đặt lại mật khẩu cho shop.');
+  }
+  window.dispatchEvent(new Event(adminStateChanged));
+}
+
+export async function adminRevokeUserSessions(
+  userId: string,
+): Promise<{ revoked_sessions: number }> {
+  const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}/revoke-sessions`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể đăng xuất ép buộc shop.');
+  }
+  window.dispatchEvent(new Event(adminStateChanged));
+  return res.json() as Promise<{ revoked_sessions: number }>;
+}
+
+export async function adminDeleteUserReport(userId: string, sessionId: string): Promise<void> {
+  const res = await apiFetch(
+    `/admin/users/${encodeURIComponent(userId)}/reports/${encodeURIComponent(sessionId)}`,
+    { method: 'DELETE' },
+  );
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể xóa báo cáo của shop.');
+  }
+  window.dispatchEvent(new Event(adminStateChanged));
+}
+
+export async function adminDeleteUser(userId: string): Promise<void> {
+  const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === 'string' ? body.detail : 'Không thể xóa tài khoản shop.');
+  }
   window.dispatchEvent(new Event(adminStateChanged));
 }
 

@@ -157,7 +157,14 @@ def init_db() -> None:
                 expires_at BIGINT NOT NULL
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS collection_submissions (
+                session_id TEXT PRIMARY KEY, lease TEXT NOT NULL, expires_at BIGINT NOT NULL
+            )
+        """)
         db.execute("CREATE INDEX IF NOT EXISTS auth_expiry ON auth_sessions(expires_at)")
+        db.execute("CREATE INDEX IF NOT EXISTS auth_user_expiry ON auth_sessions(user_id, expires_at)")
+        db.execute("CREATE INDEX IF NOT EXISTS users_created ON users(created_at DESC)")
         db.execute("""
             CREATE TABLE IF NOT EXISTS usage_counters (
                 scope TEXT NOT NULL, subject TEXT NOT NULL,
@@ -181,6 +188,7 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS shop_reports
             ON analysis_sessions(user_id, created_at DESC, session_id DESC)
         """)
+        db.execute("CREATE INDEX IF NOT EXISTS sessions_created ON analysis_sessions(created_at DESC)")
         db.execute("""
             CREATE TABLE IF NOT EXISTS alert_settings (
                 user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -229,7 +237,7 @@ def _take(db: Database, scope: str, subject: str, expires_at: int, limit: int, u
 
 def reserve_usage(scope: str, subject: str, now: int, expires_at: int, limit: int) -> bool:
     with _connect() as db:
-        db.execute("DELETE FROM usage_counters WHERE expires_at <= ?", (now,))
+        db.execute("DELETE FROM usage_counters WHERE scope = ? AND expires_at <= ?", (scope, now))
         return _take(db, scope, subject, expires_at, limit)
 
 
@@ -484,6 +492,25 @@ def end_auth_session(user_id: str, jti: str) -> None:
     with _connect() as db:
         db.execute("DELETE FROM auth_sessions WHERE user_id = ? AND jti = ?", (user_id, jti))
         db.execute("DELETE FROM verification_codes WHERE user_id = ? AND purpose = 'ext_pair'", (user_id,))
+
+
+@contextmanager
+def claim_collection(session_id: str) -> Iterator[bool]:
+    """Serialize final submissions even when a browser reconnects to another worker."""
+    lease = uuid.uuid4().hex
+    now = int(time.time())
+    with _connect() as db:
+        db.execute("DELETE FROM collection_submissions WHERE expires_at <= ?", (now,))
+        claimed = db.execute(
+            """INSERT INTO collection_submissions (session_id, lease, expires_at)
+               VALUES (?, ?, ?) ON CONFLICT DO NOTHING""", (session_id, lease, now + 900),
+        ).rowcount == 1
+    try:
+        yield claimed
+    finally:
+        if claimed:
+            with _connect() as db:
+                db.execute("DELETE FROM collection_submissions WHERE session_id = ? AND lease = ?", (session_id, lease))
 
 
 def save_session_db(user_id: str, result: AnalysisResult) -> None:
@@ -867,8 +894,9 @@ def create_billing_order(user_id: str, inp: CreateBillingOrderInput) -> BillingO
                 raise BillingConflict("Đây là mã kích hoạt gói trực tiếp. Hãy dùng ở ô Kích hoạt Giftcode.")
             if promo["target_plan"] not in ("any", inp.target_plan):
                 raise BillingConflict(f"Mã {promo_code} chỉ áp dụng cho gói {promo['target_plan'].upper()}.")
-            discount_vnd = (base_amount * int(promo["discount_pct"])) // 100
-            amount = max(10_000, base_amount - discount_vnd)
+            raw_discount = (base_amount * int(promo["discount_pct"])) // 100
+            amount = max(10_000, base_amount - raw_discount)
+            discount_vnd = max(0, base_amount - amount)
         else:
             amount = base_amount
 
@@ -972,6 +1000,10 @@ def process_billing_order(
         return _order_item(updated)
 
 
+def _escape_like(raw: str) -> str:
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def admin_list_users(
     search: str,
     midnight_ts: int,
@@ -980,49 +1012,57 @@ def admin_list_users(
     sort_by: str = "newest",
 ) -> list[dict[str, Any]]:
     # Only aggregated counts. No credentials or shop report text belongs in this view.
+    now_ts = int(time.time())
+    owner_id = configured_admin_id()
+    like_term = f"%{_escape_like(search.strip().casefold())}%"
+    where_clauses = ["u.email LIKE ? ESCAPE '\\'"]
+    params: list[Any] = [now_ts, midnight_ts, midnight_ts, like_term]
+
+    if plan_filter == "locked":
+        where_clauses.append("u.is_active = 0")
+    elif plan_filter in ("pro", "business"):
+        where_clauses.append("u.id <> ? AND u.plan = ? AND u.plan_expires_at > ?")
+        params.extend([owner_id, plan_filter, now_ts])
+    elif plan_filter == "free":
+        where_clauses.append("u.id <> ? AND (u.plan = 'free' OR u.plan_expires_at <= ?)")
+        params.extend([owner_id, now_ts])
+
+    order_sql = "u.created_at DESC"
+    if sort_by == "usage":
+        order_sql = "(COALESCE(a.used,0) + COALESCE(t.used,0)) DESC, report_count DESC, u.created_at DESC"
+    elif sort_by == "reports":
+        order_sql = "report_count DESC, u.created_at DESC"
+
+    params.append(limit)
     with _connect() as db:
         rows = db.execute(
-            """SELECT u.id, u.email, u.plan, u.plan_expires_at, u.is_active, u.created_at,
-                      COALESCE(u.admin_note, '') AS admin_note,
-                      (SELECT COUNT(*) FROM analysis_sessions s WHERE s.user_id=u.id) AS report_count,
-                      COALESCE((SELECT MAX(s.created_at) FROM analysis_sessions s WHERE s.user_id=u.id), '') AS last_report_at,
-                      COALESCE(a.used,0) AS analysis_used_today, COALESCE(t.used,0) AS tools_used_today
-               FROM users u
-               LEFT JOIN usage_counters a ON a.subject=u.id AND a.scope='analysis' AND a.expires_at=?
-               LEFT JOIN usage_counters t ON t.subject=u.id AND t.scope='tools' AND t.expires_at=?
-               WHERE u.email LIKE ? ORDER BY u.created_at DESC LIMIT ?""",
-            (midnight_ts, midnight_ts, f"%{search.strip().casefold()}%", 500),
+            f"""SELECT u.id, u.email, u.plan, u.plan_expires_at, u.is_active, u.created_at,
+                       COALESCE(u.admin_note, '') AS admin_note,
+                       CASE WHEN COALESCE(u.google_sub, '') <> '' THEN 1 ELSE 0 END AS has_google,
+                       (SELECT COUNT(*) FROM auth_sessions se WHERE se.user_id=u.id AND se.expires_at>?) AS active_sessions,
+                       (SELECT COUNT(*) FROM analysis_sessions s WHERE s.user_id=u.id) AS report_count,
+                       COALESCE((SELECT MAX(s.created_at) FROM analysis_sessions s WHERE s.user_id=u.id), '') AS last_report_at,
+                       COALESCE(a.used,0) AS analysis_used_today, COALESCE(t.used,0) AS tools_used_today
+                FROM users u
+                LEFT JOIN usage_counters a ON a.subject=u.id AND a.scope='analysis' AND a.expires_at=?
+                LEFT JOIN usage_counters t ON t.subject=u.id AND t.scope='tools' AND t.expires_at=?
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY {order_sql}
+                LIMIT ?""",
+            tuple(params),
         ).fetchall()
         users = []
         for row in rows:
             norm = _normalize_user_row(row)
-            entry = {
-                **dict(row),
-                **{field: norm[field] for field in ("role", "plan", "plan_expires_at", "is_active")},
-            }
-            if plan_filter == "locked" and entry["is_active"]:
-                continue
-            if plan_filter in ("free", "pro", "business") and (
-                entry["role"] == "admin" or entry["plan"] != plan_filter
-            ):
-                continue
-            users.append(entry)
-
-        if sort_by == "usage":
-            users.sort(
-                key=lambda item: (
-                    int(item["analysis_used_today"]) + int(item["tools_used_today"]),
-                    int(item["report_count"]),
-                    str(item["created_at"]),
-                ),
-                reverse=True,
+            users.append(
+                {
+                    **dict(row),
+                    "has_google": bool(row["has_google"]),
+                    "active_sessions": int(row["active_sessions"] or 0),
+                    **{field: norm[field] for field in ("role", "plan", "plan_expires_at", "is_active")},
+                }
             )
-        elif sort_by == "reports":
-            users.sort(
-                key=lambda item: (int(item["report_count"]), str(item["created_at"])),
-                reverse=True,
-            )
-        return users[:limit]
+        return users
 
 
 def admin_update_user(actor_id: str, target_id: str, inp: AdminUpdateUserInput) -> bool:
@@ -1062,6 +1102,183 @@ def admin_update_user(actor_id: str, target_id: str, inp: AdminUpdateUserInput) 
         return True
 
 
+def admin_create_user(
+    actor_id: str,
+    email: str,
+    password_hash: str,
+    plan: str = "free",
+    duration_days: int = 30,
+    admin_note: str = "",
+    midnight_ts: int = 0,
+) -> dict[str, Any]:
+    clean_email = email.strip().casefold()
+    expiry = 0 if plan == "free" else int(time.time()) + duration_days * 86400
+    user_id = uuid.uuid4().hex
+    created_at = _now()
+    with _billing_write() as db:
+        try:
+            db.execute(
+                """INSERT INTO users (id, email, password_hash, created_at, role, plan, plan_expires_at, is_active, admin_note)
+                   VALUES (?, ?, ?, ?, 'user', ?, ?, 1, ?)""",
+                (user_id, clean_email, password_hash, created_at, plan, expiry, admin_note.strip()),
+            )
+        except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation) as exc:
+            raise BillingConflict("Email này đã tồn tại trong hệ thống.") from exc
+        detail = f"Gói khởi tạo: {plan.upper()}" + (f" ({duration_days} ngày)" if expiry else "")
+        _audit(db, actor_id, "Tạo tài khoản shop", clean_email, detail)
+    return {
+        "id": user_id,
+        "email": clean_email,
+        "role": "user",
+        "plan": plan,
+        "plan_expires_at": expiry,
+        "is_active": True,
+        "created_at": created_at,
+        "report_count": 0,
+        "last_report_at": "",
+        "admin_note": admin_note.strip(),
+        "analysis_used_today": 0,
+        "tools_used_today": 0,
+        "has_google": False,
+        "active_sessions": 0,
+    }
+
+
+def admin_get_user_detail(target_id: str, midnight_ts: int) -> dict[str, Any] | None:
+    now_ts = int(time.time())
+    with _connect() as db:
+        row = db.execute(
+            """SELECT u.id, u.email, u.plan, u.plan_expires_at, u.is_active, u.created_at,
+                      COALESCE(u.admin_note, '') AS admin_note,
+                      CASE WHEN COALESCE(u.google_sub, '') <> '' THEN 1 ELSE 0 END AS has_google,
+                      (SELECT COUNT(*) FROM auth_sessions se WHERE se.user_id=u.id AND se.expires_at>?) AS active_sessions,
+                      (SELECT COUNT(*) FROM analysis_sessions s WHERE s.user_id=u.id) AS report_count,
+                      COALESCE((SELECT MAX(s.created_at) FROM analysis_sessions s WHERE s.user_id=u.id), '') AS last_report_at,
+                      COALESCE(a.used,0) AS analysis_used_today, COALESCE(t.used,0) AS tools_used_today
+               FROM users u
+               LEFT JOIN usage_counters a ON a.subject=u.id AND a.scope='analysis' AND a.expires_at=?
+               LEFT JOIN usage_counters t ON t.subject=u.id AND t.scope='tools' AND t.expires_at=?
+               WHERE u.id = ?""",
+            (now_ts, midnight_ts, midnight_ts, target_id),
+        ).fetchone()
+        if not row:
+            return None
+        norm = _normalize_user_row(row)
+        user_item = {
+            **dict(row),
+            "has_google": bool(row["has_google"]),
+            "active_sessions": int(row["active_sessions"] or 0),
+            **{field: norm[field] for field in ("role", "plan", "plan_expires_at", "is_active")},
+        }
+        reports = [
+            dict(r)
+            for r in db.execute(
+                """SELECT session_id, created_at, product_title, source_url, mode,
+                          total_reviews, valid_reviews, negative_pct, top_pain_point
+                   FROM analysis_sessions WHERE user_id = ?
+                   ORDER BY created_at DESC, session_id DESC LIMIT 50""",
+                (target_id,),
+            ).fetchall()
+        ]
+        orders = [
+            AdminOrderItem(**dict(r))
+            for r in db.execute(
+                "SELECT * FROM billing_orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 30",
+                (target_id,),
+            ).fetchall()
+        ]
+        return {"user": user_item, "reports": reports, "orders": orders}
+
+
+def admin_reset_user_password(actor_id: str, target_id: str, new_password_hash: str) -> bool:
+    with _billing_write() as db:
+        user = _locked_user(db, target_id)
+        if not user:
+            return False
+        if target_id == actor_id or user["role"] == "admin":
+            raise BillingConflict("Không thể đặt lại mật khẩu tài khoản chủ hệ thống tại đây.")
+        db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_password_hash, target_id))
+        db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM verification_codes WHERE user_id = ?", (target_id,))
+        _audit(db, actor_id, "Đặt lại mật khẩu shop", user["email"], "Cập nhật mật khẩu mới và thu hồi phiên cũ.")
+        return True
+
+
+def admin_revoke_user_sessions(actor_id: str, target_id: str) -> int | None:
+    with _billing_write() as db:
+        user = _locked_user(db, target_id)
+        if not user:
+            return None
+        if target_id == actor_id or user["role"] == "admin":
+            raise BillingConflict("Không thể thu hồi phiên tài khoản chủ hệ thống tại đây.")
+        cur = db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM verification_codes WHERE user_id = ?", (target_id,))
+        revoked = int(cur.rowcount or 0)
+        _audit(db, actor_id, "Đăng xuất ép buộc shop", user["email"], f"Đã ngắt {revoked} phiên hoạt động.")
+        return revoked
+
+
+def admin_delete_user_report(actor_id: str, target_id: str, session_id: str) -> bool:
+    with _billing_write() as db:
+        user = _locked_user(db, target_id)
+        if not user:
+            return False
+        row = db.execute(
+            "SELECT product_title FROM analysis_sessions WHERE user_id = ? AND session_id = ?",
+            (target_id, session_id),
+        ).fetchone()
+        if not row:
+            return False
+        db.execute("DELETE FROM analysis_sessions WHERE user_id = ? AND session_id = ?", (target_id, session_id))
+        _audit(
+            db,
+            actor_id,
+            "Xóa báo cáo của shop",
+            user["email"],
+            f"Đã xóa phiên {session_id[:8]} ({str(row['product_title'])[:60]}).",
+        )
+        return True
+
+
+def admin_delete_user(actor_id: str, target_id: str) -> bool:
+    with _billing_write() as db:
+        user = _locked_user(db, target_id)
+        if not user:
+            return False
+        if target_id == actor_id or user["role"] == "admin":
+            raise BillingConflict("Không thể xóa tài khoản chủ hệ thống.")
+        approved = db.execute(
+            "SELECT COUNT(*) AS cnt FROM billing_orders WHERE user_id = ? AND status = 'approved'",
+            (target_id,),
+        ).fetchone()
+        if approved and int(approved["cnt"] or 0) > 0:
+            raise BillingConflict(
+                "Tài khoản đã có đơn thanh toán đã duyệt (dữ liệu kế toán). "
+                "Hãy dùng nút Khóa tài khoản thay vì xóa để bảo toàn báo cáo doanh thu."
+            )
+        # Clean up non-approved orders & refund any discount promo usage tied to pending orders
+        pending_promos = db.execute(
+            "SELECT promo_code FROM billing_orders WHERE user_id = ? AND status = 'pending' AND promo_code <> ''",
+            (target_id,),
+        ).fetchall()
+        for p in pending_promos:
+            db.execute(
+                "UPDATE promo_codes SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE code = ?",
+                (p["promo_code"],),
+            )
+        db.execute("DELETE FROM billing_orders WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM promo_redemptions WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM usage_counters WHERE subject = ?", (target_id,))
+        db.execute("DELETE FROM verification_codes WHERE user_id = ? OR target = ?", (target_id, user["email"]))
+        db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM alert_logs WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM alert_settings WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM analysis_sessions WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM users WHERE id = ?", (target_id,))
+        _audit(db, actor_id, "Xóa tài khoản shop", user["email"], "Đã xóa vĩnh viễn tài khoản và toàn bộ dữ liệu liên quan.")
+        return True
+
+
 def _vn_day_key(iso_text: str) -> str:
     if not iso_text:
         return ""
@@ -1082,11 +1299,19 @@ def admin_overview_stats(midnight_ts: int) -> dict[str, Any]:
         params = (owner_id, now_ts)
         paid = db.execute(
             """SELECT u.plan, COUNT(*) AS shops, SUM(o.amount_vnd / o.months) AS monthly
-               FROM users u JOIN billing_orders o ON u.id=o.user_id
-               WHERE u.id<>? AND u.is_active=1 AND u.plan_expires_at>?
-                 AND o.status='approved' AND o.target_plan=u.plan
-                 AND o.entitlement_expires_at=u.plan_expires_at
-               GROUP BY u.plan""", params,
+               FROM users u
+               JOIN billing_orders o ON o.order_code = (
+                   SELECT bo.order_code FROM billing_orders bo
+                   WHERE bo.user_id = u.id
+                     AND bo.status = 'approved'
+                     AND bo.target_plan = u.plan
+                     AND bo.entitlement_expires_at > ?
+                   ORDER BY bo.entitlement_expires_at DESC, bo.processed_at DESC
+                   LIMIT 1
+               )
+               WHERE u.id <> ? AND u.is_active = 1 AND u.plan_expires_at > ?
+               GROUP BY u.plan""",
+            (now_ts, owner_id, now_ts),
         ).fetchall()
 
         now_vn = datetime.now(VIETNAM_TZ)
@@ -1236,7 +1461,7 @@ def update_system_settings(actor_id: str, inp: AdminSystemSettings) -> dict[str,
                 _now(),
             ),
         )
-        limit_note = "mặc định .env" if inp.daily_gemini_limit < 0 else f"{inp.daily_gemini_limit} lượt/ngày"
+        limit_note = "mặc định hệ thống" if inp.daily_gemini_limit < 0 else f"{inp.daily_gemini_limit} lượt/ngày"
         detail = (
             f"Đăng ký: {'Mở' if inp.registration_open else 'Khóa'}. "
             f"Trần Gemini: {limit_note}. "
@@ -1264,26 +1489,26 @@ def admin_list_promo_codes(limit: int = 100) -> list[PromoCodeItem]:
 def admin_create_promo_code(actor_id: str, inp: PromoCodeCreateInput) -> PromoCodeItem:
     expires_at = 0 if inp.valid_days == 0 else int(time.time()) + inp.valid_days * 86400
     with _billing_write() as db:
-        exists = db.execute("SELECT 1 FROM promo_codes WHERE code = ?", (inp.code,)).fetchone()
-        if exists:
-            raise BillingConflict(f"Mã {inp.code} đã tồn tại. Vui lòng chọn mã khác.")
-        row = db.execute(
-            """INSERT INTO promo_codes (
-                   code, kind, target_plan, duration_days, discount_pct,
-                   max_uses, used_count, expires_at, is_active, description, created_at
-               ) VALUES (?,?,?,?,?,?,0,?,1,?,?) RETURNING *""",
-            (
-                inp.code,
-                inp.kind,
-                inp.target_plan,
-                inp.duration_days,
-                inp.discount_pct,
-                inp.max_uses,
-                expires_at,
-                inp.description,
-                _now(),
-            ),
-        ).fetchone()
+        try:
+            row = db.execute(
+                """INSERT INTO promo_codes (
+                       code, kind, target_plan, duration_days, discount_pct,
+                       max_uses, used_count, expires_at, is_active, description, created_at
+                   ) VALUES (?,?,?,?,?,?,0,?,1,?,?) RETURNING *""",
+                (
+                    inp.code,
+                    inp.kind,
+                    inp.target_plan,
+                    inp.duration_days,
+                    inp.discount_pct,
+                    inp.max_uses,
+                    expires_at,
+                    inp.description,
+                    _now(),
+                ),
+            ).fetchone()
+        except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation) as exc:
+            raise BillingConflict(f"Mã {inp.code} đã tồn tại. Vui lòng chọn mã khác.") from exc
         summary = (
             f"Giftcode {inp.target_plan.upper()} {inp.duration_days} ngày"
             if inp.kind == "gift_plan"
@@ -1359,12 +1584,20 @@ def redeem_gift_code(user_id: str, raw_code: str) -> RedeemCodeResponse:
         if promo["kind"] != "gift_plan":
             raise BillingConflict("Đây là mã giảm giá chuyển khoản. Hãy áp dụng khi tạo đơn nâng cấp bên dưới.")
 
+        if db.execute(
+            "SELECT 1 FROM billing_orders WHERE user_id = ? AND status = 'pending' LIMIT 1",
+            (user_id,),
+        ).fetchone():
+            raise BillingConflict("Shop đang có đơn nâng cấp chờ đối soát. Hãy hoàn tất hoặc hủy đơn đó trước khi dùng mã kích hoạt.")
+
         target_plan: str = promo["target_plan"]
         if target_plan not in ("pro", "business"):
             raise BillingConflict("Cấu hình gói của mã không hợp lệ.")
         now = int(time.time())
         if user["plan"] == "business" and target_plan == "pro" and user["plan_expires_at"] > now:
             raise BillingConflict("Shop đang sử dụng gói Business cao hơn gói của mã kích hoạt này.")
+        if user["plan"] == "pro" and target_plan == "business" and user["plan_expires_at"] > now:
+            raise BillingConflict("Shop đang còn thời hạn gói Pro. Để không bị mất ngày gói hiện tại, hãy chờ hết hạn hoặc liên hệ quản trị viên hỗ trợ nâng gói.")
 
         days = int(promo["duration_days"])
         base_ts = user["plan_expires_at"] if (user["plan"] == target_plan and user["plan_expires_at"] > now) else now

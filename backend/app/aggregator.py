@@ -274,6 +274,34 @@ def aggregate_results(
         top_pain_count = 0
         top_pain_pct = 0.0
 
+    # Count star ratings and variant-level complaints purely in Python for richer AI context
+    rating_counts_counter: Counter[str] = Counter()
+    variant_stats: dict[str, dict[str, Any]] = {}
+    for er in enriched_reviews:
+        if er["rating"] is not None:
+            rating_counts_counter[str(er["rating"])] += 1
+        var_name = str(er.get("variant") or "").strip()
+        if var_name:
+            entry = variant_stats.setdefault(var_name, {"total": 0, "negative": 0, "cats": Counter()})
+            entry["total"] += 1
+            if er["sentiment"] == "negative":
+                entry["negative"] += 1
+                for c in er["categories"]:
+                    entry["cats"][c] += 1
+
+    variant_risks = [
+        {
+            "variant": name,
+            "total": info["total"],
+            "negative_count": info["negative"],
+            "negative_pct": _pct(info["negative"], info["total"]),
+            "top_issue": info["cats"].most_common(1)[0][0] if info["cats"] else "",
+        }
+        for name, info in variant_stats.items()
+        if info["negative"] > 0
+    ]
+    variant_risks.sort(key=lambda item: (item["negative_count"], item["negative_pct"]), reverse=True)
+
     # Also compute share of total mentions for LLM prompt context
     pain_share_note = [
         {
@@ -281,9 +309,20 @@ def aggregate_results(
             "count": p["count"],
             "pct_of_valid_reviews": p["percentage"],
             "pct_of_complaints": _pct(p["count"], pain_total_mentions),
-            "sample_quotes": p["quotes"][:2],
+            "sample_quotes": p["quotes"][:3],
         }
         for p in pain_points
+    ]
+
+    praise_context = [
+        {
+            "category": p["category"],
+            "count": p["count"],
+            "percentage": p["percentage"],
+            "pct_of_valid_reviews": p["percentage"],
+            "sample_quotes": p["quotes"][:3],
+        }
+        for p in praise_points[:5]
     ]
 
     kpis = {
@@ -311,8 +350,10 @@ def aggregate_results(
             "valid_reviews": valid_count,
             "spam_filtered_count": spam_count,
             "spam_filtered_pct": kpis["spam_filtered_pct"],
+            "rating_counts": dict(sorted(rating_counts_counter.items())),
             "sentiments": sentiments,
             "pain_points": pain_share_note,
-            "praise_points": praise_points[:4],
+            "praise_points": praise_context,
+            "variant_risks": variant_risks[:5],
         },
     }

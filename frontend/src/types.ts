@@ -79,6 +79,15 @@ export interface TrendAnalysis {
 }
 
 export interface AnalysisResult {
+  gemini_reviews?: number | null;
+  collection_mode?: "quick" | "all" | null;
+  collection_filter?: string;
+  collection_finished?: boolean | null;
+  first_page?: number | null;
+  last_page?: number | null;
+  marketplace_rating?: number | null;
+  marketplace_rating_count?: string;
+  rating_counts?: Record<string, number>;
   session_id?: string;
   product_title?: string;
   source_url?: string;
@@ -297,6 +306,34 @@ export interface AdminUserItem {
   admin_note: string;
   analysis_used_today: number;
   tools_used_today: number;
+  has_google?: boolean;
+  active_sessions?: number;
+}
+
+export interface AdminCreateUserInput {
+  email: string;
+  password: string;
+  plan: PlanId;
+  duration_days: number;
+  admin_note: string;
+}
+
+export interface AdminUserReportItem {
+  session_id: string;
+  created_at: string;
+  product_title: string;
+  source_url: string;
+  mode: string;
+  total_reviews: number;
+  valid_reviews: number;
+  negative_pct: number;
+  top_pain_point: string;
+}
+
+export interface AdminUserDetailResponse {
+  user: AdminUserItem;
+  reports: AdminUserReportItem[];
+  orders: BillingOrderItem[];
 }
 
 export interface AdminAuditEntry {

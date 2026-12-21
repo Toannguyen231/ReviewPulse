@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ReviewPulse VN - 1-Click Review Analyzer",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Thu thập đánh giá đang hiển thị trên trang sản phẩm TMĐT (hỗ trợ tự động lật trang và thanh hút tự động theo lọc sao) và phân tích bằng AI.",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": [

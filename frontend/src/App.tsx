@@ -15,6 +15,7 @@ import { ActionPlanSection } from './components/ActionPlanSection';
 import { AuthGate } from './components/AuthGate';
 import { Sidebar, Topbar } from './components/AppShell';
 import { DataIngestionPanel } from './components/DataIngestionPanel';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { EvidenceTable } from './components/EvidenceTable';
 import { ExtensionGuideView } from './components/ExtensionGuideView';
 import { HistoryView } from './components/HistoryView';
@@ -88,27 +89,27 @@ const TAB_META: Record<NavTab, { title: string; subtitle: string }> = {
     subtitle: 'Tải file CSV/Excel từ Shopee, TikTok Shop hoặc dán danh sách bình luận để phân tích',
   },
   compare: {
-    title: 'So sánh Đối thủ Trực diện',
-    subtitle: 'Đối chiếu tỷ lệ lỗi và điểm sức khỏe VOC giữa sản phẩm của bạn và đối thủ',
+    title: 'So sánh đối thủ',
+    subtitle: 'Đối chiếu tỷ lệ lỗi và điểm sức khỏe đánh giá giữa sản phẩm của bạn và đối thủ',
   },
   vision: {
-    title: 'Phân tích ảnh đánh giá',
-    subtitle: 'Xem dấu hiệu hư hỏng trong ảnh và đối chiếu với bình luận của khách hàng',
+    title: 'Soi ảnh lỗi thực tế',
+    subtitle: 'Đọc ảnh đánh giá 1–2 sao để phát hiện lỗi sản phẩm, móp hộp và đối chiếu bình luận khách hàng',
   },
   optimizer: {
     title: 'Tối ưu mô tả & CSKH',
-    subtitle: 'Chấm điểm, viết lại mô tả và soạn câu trả lời cho đánh giá 1–2 sao',
+    subtitle: 'Chấm điểm, viết lại mô tả chuẩn SEO và soạn mẫu trả lời đánh giá 1–2 sao',
   },
   alerts: {
-    title: 'Cảnh báo Bot Telegram / Webhook',
-    subtitle: 'Thiết lập kênh nhận tin và ngưỡng cảnh báo khi tỷ lệ đánh giá tiêu cực tăng cao',
+    title: 'Cảnh báo tự động',
+    subtitle: 'Nhận thông báo tức thì qua Telegram khi tỷ lệ đánh giá tiêu cực tăng bất thường',
   },
   history: {
     title: 'Kho báo cáo của shop',
     subtitle: 'Quản lý lịch sử các sản phẩm đã phân tích để tra cứu nhanh hoặc so sánh',
   },
   extension: {
-    title: 'Chrome Extension',
+    title: 'Tiện ích Chrome',
     subtitle: 'Gom nhiều trang đánh giá trực tiếp trên Shopee / TikTok Shop mà không cần xuất file',
   },
 };
@@ -147,18 +148,29 @@ export default function App() {
   );
 }
 
-async function fetchReportItems(items: SessionSummaryItem[]) {
-  return Promise.all(items.map(async (item) =>
-    reportItem(await fetchSessionResult(item.session_id), item.created_at),
-  ));
+async function fetchReportItems(items: SessionSummaryItem[]): Promise<SavedReportItem[]> {
+  const settled = await Promise.allSettled(
+    items.map(async (item) => reportItem(await fetchSessionResult(item.session_id), item.created_at)),
+  );
+  return settled
+    .filter((entry): entry is PromiseFulfilledResult<SavedReportItem> => entry.status === 'fulfilled')
+    .map((entry) => entry.value);
 }
 
 function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
   const { confirm, toast } = useUiFeedback();
   const isAdmin = shop.role === 'admin';
-  const hasSessionQuery = Boolean(new URLSearchParams(window.location.search).get('session')?.trim());
+  const searchParams = new URLSearchParams(window.location.search);
+  const hasSessionQuery = Boolean(searchParams.get('session')?.trim());
+  const requestedTab = searchParams.get('tab');
   const [activeTab, setActiveTab] = useState<NavTab>(() =>
-    hasSessionQuery ? 'overview' : isAdmin ? 'admin' : 'overview',
+    hasSessionQuery
+      ? 'overview'
+      : requestedTab === 'extension'
+        ? 'extension'
+        : isAdmin
+          ? 'admin'
+          : 'overview',
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -290,7 +302,7 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
       const message =
         err instanceof Error
           ? err.message
-          : 'Không thể kết nối máy chủ phân tích. Hãy kiểm tra địa chỉ API và thử lại.';
+          : 'Không thể kết nối máy chủ phân tích. Vui lòng kiểm tra kết nối mạng và thử lại.';
       setError(message);
       toast.error('Phân tích thất bại', message);
     } finally {
@@ -434,7 +446,14 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                     <span>{progress.message}</span>
                     <span className="font-mono-num">{progress.progress}%</span>
                   </div>
-                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-blue-100">
+                  <div
+                    role="progressbar"
+                    aria-label="Tiến độ phân tích đánh giá"
+                    aria-valuenow={Math.min(100, Math.max(5, progress.progress))}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="mt-2 h-2 w-full overflow-hidden rounded-full bg-blue-100"
+                  >
                     <div
                       className="h-full rounded-full bg-[var(--color-primary)] transition-all duration-300"
                       style={{ width: `${Math.min(100, Math.max(5, progress.progress))}%` }}
@@ -443,7 +462,10 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                 </div>
               )}
               {error && (
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
+                >
                   <span>{error}</span>
                   <button
                     type="button"
@@ -486,26 +508,28 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                     }}
                   />
 
-                  <Suspense fallback={<LoadingSection />}>
-                    <ChartsSection
-                      painPoints={result.pain_points}
-                      sentiments={result.sentiments}
-                      selectedCategory={selectedCategory}
-                      onSelectCategory={(cat) => {
-                        setTableView('valid');
-                        setSelectedCategory(cat);
-                      }}
-                      onSelectSentiment={(sent) => {
-                        setTableView('valid');
-                        setSelectedSentiment(sent);
-                        scrollToTable();
-                      }}
-                    />
-                    <TrendChartSection
-                      trends={result.trends}
-                      painPoints={result.pain_points}
-                    />
-                  </Suspense>
+                  <ErrorBoundary key={`charts-${result.session_id || 'live'}`} scope="section">
+                    <Suspense fallback={<LoadingSection />}>
+                      <ChartsSection
+                        painPoints={result.pain_points}
+                        sentiments={result.sentiments}
+                        selectedCategory={selectedCategory}
+                        onSelectCategory={(cat) => {
+                          setTableView('valid');
+                          setSelectedCategory(cat);
+                        }}
+                        onSelectSentiment={(sent) => {
+                          setTableView('valid');
+                          setSelectedSentiment(sent);
+                          scrollToTable();
+                        }}
+                      />
+                      <TrendChartSection
+                        trends={result.trends}
+                        painPoints={result.pain_points}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
 
                   <ActionPlanSection result={result} />
 
@@ -530,14 +554,45 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                       <BarChart3 className="h-6 w-6" aria-hidden="true" />
                     </div>
                     <h2 className="text-lg font-bold text-slate-900">
-                      Tạo báo cáo đầu tiên của shop
+                      Tạo báo cáo phân tích đầu tiên trong 30 giây
                     </h2>
                     <p className="mt-1 text-sm text-slate-500">
-                      Nạp đánh giá sản phẩm để xem khách hàng khen gì và vấn đề nào cần xử lý trước.
+                      Nạp đánh giá từ sản phẩm của bạn hoặc đối thủ để xem khách khen gì, chê gì và cần sửa ngay điểm nào.
                     </p>
                   </div>
 
-                  <div className="mx-auto mt-6 grid max-w-3xl grid-cols-1 gap-4 md:grid-cols-2">
+                  {/* 3-step quick-start guide */}
+                  <div className="mx-auto mt-5 grid max-w-3xl grid-cols-1 gap-3 rounded-xl border border-blue-100 bg-blue-50/40 p-3.5 text-left sm:grid-cols-3">
+                    <div className="flex items-start gap-2.5">
+                      <span className="font-mono-num inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs font-bold text-white">
+                        1
+                      </span>
+                      <div className="text-xs">
+                        <p className="font-bold text-slate-900">Nạp hoặc quét đánh giá</p>
+                        <p className="mt-0.5 text-slate-600">Dán bình luận, tải CSV/Excel hoặc quét trên Shopee.</p>
+                      </div>
+                    </div>
+                    <div className="flex items-start gap-2.5">
+                      <span className="font-mono-num inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs font-bold text-white">
+                        2
+                      </span>
+                      <div className="text-xs">
+                        <p className="font-bold text-slate-900">Tự động lọc rác &amp; chấm lỗi</p>
+                        <p className="mt-0.5 text-slate-600">Loại bỏ câu nhận xu, thống kê chính xác từng nhóm lỗi.</p>
+                      </div>
+                    </div>
+                    <div className="flex items-start gap-2.5">
+                      <span className="font-mono-num inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs font-bold text-white">
+                        3
+                      </span>
+                      <div className="text-xs">
+                        <p className="font-bold text-slate-900">Nhận kế hoạch sửa ngay</p>
+                        <p className="mt-0.5 text-slate-600">Đề xuất tối ưu sản phẩm, mô tả chốt đơn và mẫu CSKH.</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mx-auto mt-5 grid max-w-3xl grid-cols-1 gap-4 md:grid-cols-2">
                     <button
                       type="button"
                       onClick={() => setActiveTab('ingest')}
@@ -547,10 +602,10 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                         <UploadCloud className="h-4 w-4" />
                       </span>
                       <span className="mt-3 text-sm font-bold text-slate-900">
-                        Tải tệp CSV, Excel hoặc dán bình luận
+                        Dán bình luận hoặc tải tệp CSV / Excel
                       </span>
                       <span className="mt-1 text-xs text-slate-600">
-                        Hỗ trợ dữ liệu xuất từ Shopee, TikTok Shop hoặc file tổng hợp nội bộ.
+                        Có sẵn nút tải file CSV mẫu và chèn nhanh bình luận để chạy thử ngay trong 30 giây.
                       </span>
                     </button>
 
@@ -563,10 +618,10 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                         <Chrome className="h-4 w-4" />
                       </span>
                       <span className="mt-3 text-sm font-bold text-slate-900">
-                        Thu thập bằng Chrome Extension
+                        Quét 1-click trên Shopee bằng Tiện ích Chrome
                       </span>
                       <span className="mt-1 text-xs text-slate-600">
-                        Thu thập đánh giá từ trang sản phẩm được phép truy cập.
+                        Không cần xuất file: mở sản phẩm, gom đánh giá 1–5 sao và gửi thẳng về báo cáo.
                       </span>
                     </button>
                   </div>
@@ -587,27 +642,29 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
             />
           )}
 
-          <Suspense fallback={<LoadingSection />}>
-            {isAdmin && activeTab === 'admin' && <AdminConsoleView />}
-            {!isAdmin && activeTab === 'billing' && <BillingView />}
-            {activeTab === 'compare' && (
-              <CompetitorCompareView
-                currentResult={result}
-                history={history}
-                onGoIngest={() => setActiveTab('ingest')}
-              />
-            )}
-            {activeTab === 'vision' && <VisionAnalyzerView />}
-            {activeTab === 'optimizer' && (
-              <OptimizerView
-                result={result}
-                onGoIngest={() => setActiveTab('ingest')}
-              />
-            )}
-            {activeTab === 'alerts' && (
-              <AlertsView activeSessionId={result?.session_id} />
-            )}
-          </Suspense>
+          <ErrorBoundary key={`tab-${activeTab}`} scope="section">
+            <Suspense fallback={<LoadingSection />}>
+              {isAdmin && activeTab === 'admin' && <AdminConsoleView />}
+              {!isAdmin && activeTab === 'billing' && <BillingView />}
+              {activeTab === 'compare' && (
+                <CompetitorCompareView
+                  currentResult={result}
+                  history={history}
+                  onGoIngest={() => setActiveTab('ingest')}
+                />
+              )}
+              {activeTab === 'vision' && <VisionAnalyzerView />}
+              {activeTab === 'optimizer' && (
+                <OptimizerView
+                  result={result}
+                  onGoIngest={() => setActiveTab('ingest')}
+                />
+              )}
+              {activeTab === 'alerts' && (
+                <AlertsView activeSessionId={result?.session_id} />
+              )}
+            </Suspense>
+          </ErrorBoundary>
 
           {/* TAB 7: REPORT HISTORY */}
           {activeTab === 'history' && (

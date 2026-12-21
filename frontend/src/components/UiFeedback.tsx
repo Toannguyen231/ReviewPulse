@@ -90,9 +90,9 @@ const MODAL_THEME: Record<
   },
   warning: {
     icon: AlertTriangle,
-    iconBox: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200',
-    confirmBtn: 'bg-amber-600 text-white hover:bg-amber-700',
-    accentBar: 'bg-amber-500',
+    iconBox: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200',
+    confirmBtn: 'bg-amber-700 text-white hover:bg-amber-800',
+    accentBar: 'bg-amber-600',
   },
   danger: {
     icon: ShieldAlert,
@@ -141,18 +141,22 @@ export function UiFeedbackProvider({ children }: { children: ReactNode }) {
   const [dialogQueue, setDialogQueue] = useState<ActiveConfirm[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+  const activeDialogRef = useRef<ActiveConfirm | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const modalBoxRef = useRef<HTMLDivElement | null>(null);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const activeDialog = dialogQueue[0] ?? null;
+  activeDialogRef.current = activeDialog;
 
   const closeDialog = useCallback((accepted: boolean) => {
-    setDialogQueue((prev) => {
-      if (prev.length === 0) return prev;
-      const [current, ...rest] = prev;
-      current.resolve(accepted);
-      return rest;
-    });
+    const current = activeDialogRef.current;
+    if (!current) return;
+    activeDialogRef.current = null;
+    setDialogQueue((prev) => prev.slice(1));
+    current.resolve(accepted);
   }, []);
 
   const confirm = useCallback((options: ConfirmDialogOptions) => {
@@ -162,6 +166,11 @@ export function UiFeedbackProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const dismissToast = useCallback((id: number) => {
+    const t = toastTimersRef.current.get(id);
+    if (t !== undefined) {
+      window.clearTimeout(t);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
@@ -170,16 +179,27 @@ export function UiFeedbackProvider({ children }: { children: ReactNode }) {
       const id = ++toastIdRef.current;
       setToasts((prev) => [...prev.slice(-3), { id, tone, title, description }]);
       if (durationMs > 0) {
-        window.setTimeout(() => {
+        const timer = window.setTimeout(() => {
+          toastTimersRef.current.delete(id);
           setToasts((prev) => prev.filter((item) => item.id !== id));
         }, durationMs);
+        toastTimersRef.current.set(id, timer);
       }
     },
     [],
   );
 
   useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!activeDialog) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
     const focusTarget =
       activeDialog.tone === 'danger' ? cancelBtnRef.current : confirmBtnRef.current;
     focusTarget?.focus();
@@ -188,10 +208,29 @@ export function UiFeedbackProvider({ children }: { children: ReactNode }) {
       if (event.key === 'Escape') {
         event.preventDefault();
         closeDialog(false);
+        return;
+      }
+      if (event.key === 'Tab' && modalBoxRef.current) {
+        const focusables = modalBoxRef.current.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      previousFocusRef.current?.focus?.();
+    };
   }, [activeDialog, closeDialog]);
 
   const contextValue = useMemo<UiFeedbackContextValue>(
@@ -272,7 +311,10 @@ export function UiFeedbackProvider({ children }: { children: ReactNode }) {
             aria-hidden="true"
           />
 
-          <div className="animate-rp-modal relative z-10 w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+          <div
+            ref={modalBoxRef}
+            className="animate-rp-modal relative z-10 w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+          >
             <div className={`h-1.5 w-full ${modalTheme.accentBar}`} aria-hidden="true" />
 
             <div className="p-5 sm:p-6">

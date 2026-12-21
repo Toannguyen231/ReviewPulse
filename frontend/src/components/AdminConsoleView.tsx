@@ -9,10 +9,13 @@ import {
   Copy,
   CreditCard,
   Download,
+  Eye,
   FileText,
   Gift,
   History,
+  KeyRound,
   Lock,
+  LogOut,
   Megaphone,
   Power,
   RefreshCw,
@@ -23,7 +26,9 @@ import {
   ShieldCheck,
   Sparkles,
   Tag,
+  Trash2,
   Unlock,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -39,7 +44,12 @@ import {
 } from 'recharts';
 import {
   adminCreatePromo,
+  adminCreateUser,
+  adminDeleteUser,
+  adminDeleteUserReport,
   adminProcessOrder,
+  adminResetUserPassword,
+  adminRevokeUserSessions,
   adminSaveBillingSettings,
   adminSaveSystemSettings,
   adminTogglePromo,
@@ -51,6 +61,7 @@ import {
   fetchAdminOverview,
   fetchAdminPromos,
   fetchAdminSystemSettings,
+  fetchAdminUserDetail,
   fetchAdminUsers,
   fetchBillingOverview,
 } from '../api';
@@ -58,6 +69,7 @@ import type {
   AdminAuditEntry,
   AdminOverviewResponse,
   AdminSystemSettings,
+  AdminUserDetailResponse,
   AdminUserItem,
   BannerTone,
   BillingOrderItem,
@@ -70,13 +82,42 @@ import { currency, errorText, localTime, orderState, planName } from '../utils/b
 import { useUiFeedback } from './UiFeedback';
 
 const tabs = [
+  { id: 'users', label: 'Tài khoản & Shop', icon: Users },
   { id: 'orders', label: 'Đối soát đơn', icon: ClipboardList },
-  { id: 'users', label: 'Tài khoản & CRM', icon: Users },
   { id: 'promos', label: 'Giftcode & Voucher', icon: Gift },
   { id: 'system', label: 'Vận hành & Thông báo', icon: Settings2 },
   { id: 'settings', label: 'Nhận tiền & Bảng giá', icon: CreditCard },
   { id: 'audit', label: 'Nhật ký kiểm toán', icon: History },
 ] as const;
+
+function cryptoRandomInt(maxExclusive: number): number {
+  const arr = new Uint32Array(1);
+  const limit = Math.floor(0x100000000 / maxExclusive) * maxExclusive;
+  let value = 0;
+  do {
+    crypto.getRandomValues(arr);
+    value = arr[0];
+  } while (value >= limit);
+  return value % maxExclusive;
+}
+
+function generateStrongPassword(length = 14): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '@#$%&*!';
+  const all = upper + lower + digits + symbols;
+  const pick = (pool: string) => pool[cryptoRandomInt(pool.length)];
+  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  for (let i = chars.length; i < length; i += 1) {
+    chars.push(pick(all));
+  }
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = cryptoRandomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
 
 type Tab = (typeof tabs)[number]['id'];
 type PlanFilter = '' | 'free' | 'pro' | 'business' | 'locked';
@@ -131,7 +172,11 @@ function ExecutiveOverview({
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <div className={card}>
+        <button
+          type="button"
+          onClick={() => onJumpTab('users')}
+          className={`${card} cursor-pointer text-left transition-colors hover:border-blue-300`}
+        >
           <h3 className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600">
             <span>Tăng trưởng & Chuyển đổi Shop</span>
             <Users className="size-4 text-blue-800" aria-hidden="true" />
@@ -146,7 +191,7 @@ function ExecutiveOverview({
             Trả phí: <strong className="text-slate-900">{data.active_paid_users}</strong> ({conversionPct}%) ·{' '}
             {data.pro_users} Pro / {data.business_users} Business
           </p>
-        </div>
+        </button>
 
         <div className={card}>
           <h3 className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600">
@@ -614,12 +659,198 @@ function OrdersPanel({
   );
 }
 
-function ShopActions({ user, save }: { user: AdminUserItem; save: SaveAction }) {
-  const { confirm } = useUiFeedback();
-  const [mode, setMode] = useState<'none' | 'plan' | 'note'>('none');
+function ShopDetailPanel({
+  userId,
+  userEmail,
+  onClose,
+  onMutated,
+}: {
+  userId: string;
+  userEmail: string;
+  onClose: () => void;
+  onMutated: () => void;
+}) {
+  const { confirm, toast } = useUiFeedback();
+  const [detail, setDetail] = useState<AdminUserDetailResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState('');
+  const [deletingId, setDeletingId] = useState('');
+
+  const load = async () => {
+    setLoading(true);
+    setErr('');
+    try {
+      setDetail(await fetchAdminUserDetail(userId));
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setErr('');
+    fetchAdminUserDetail(userId)
+      .then((res) => {
+        if (active) setDetail(res);
+      })
+      .catch((e) => {
+        if (active) setErr(errorText(e));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [userId]);
+
+  const handleDeleteReport = async (sessionId: string, title: string) => {
+    const accepted = await confirm({
+      tone: 'danger',
+      title: 'Xóa báo cáo của shop',
+      description: `Xóa vĩnh viễn báo cáo "${title || sessionId.slice(0, 8)}" khỏi kho dữ liệu của ${userEmail}?`,
+      confirmLabel: 'Xóa báo cáo',
+      cancelLabel: 'Hủy',
+    });
+    if (!accepted) return;
+    setDeletingId(sessionId);
+    try {
+      await adminDeleteUserReport(userId, sessionId);
+      toast.success('Đã xóa báo cáo của shop', title || sessionId.slice(0, 8));
+      await load();
+      onMutated();
+    } catch (e) {
+      toast.error('Không thể xóa báo cáo', errorText(e));
+    } finally {
+      setDeletingId('');
+    }
+  };
+
+  return (
+    <div className="mt-3 w-full space-y-4 rounded-xl border border-blue-200 bg-slate-50/90 p-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+        <div>
+          <h4 className="text-sm font-bold text-slate-900">Hồ sơ chi tiết: {userEmail}</h4>
+          <p className="font-mono-num text-[11px] text-slate-500">ID: {userId}</p>
+        </div>
+        <button type="button" onClick={onClose} className={secondary}>
+          <X size={14} aria-hidden="true" /> Đóng hồ sơ
+        </button>
+      </div>
+
+      {loading && <p className="text-slate-600">Đang tải hồ sơ, báo cáo và đơn hàng của shop…</p>}
+      {err && <p className="font-medium text-red-700">{err}</p>}
+
+      {detail && !loading && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {/* Shop Reports */}
+          <div className="rounded-lg border border-slate-200 bg-white p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <strong className="text-slate-900">
+                Báo cáo đã quét ({detail.reports.length})
+              </strong>
+              <span className="text-[11px] text-slate-500">Tối đa 50 báo cáo gần nhất</span>
+            </div>
+            {detail.reports.length === 0 ? (
+              <p className="rounded bg-slate-50 p-3 text-center text-slate-500">
+                Shop chưa có báo cáo phân tích nào.
+              </p>
+            ) : (
+              <ul className="max-h-64 divide-y divide-slate-100 overflow-y-auto pr-1">
+                {detail.reports.map((rep) => (
+                  <li key={rep.session_id} className="flex items-start justify-between gap-2 py-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold text-slate-900" title={rep.product_title}>
+                        {rep.product_title || 'Báo cáo không tiêu đề'}
+                      </p>
+                      <p className="font-mono-num text-[11px] text-slate-500">
+                        {localTime(rep.created_at)} · {rep.valid_reviews}/{rep.total_reviews} mẫu · Tiêu cực{' '}
+                        <span className={rep.negative_pct >= 20 ? 'font-bold text-red-700' : ''}>
+                          {rep.negative_pct.toFixed(1)}%
+                        </span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={deletingId === rep.session_id}
+                      onClick={() => handleDeleteReport(rep.session_id, rep.product_title)}
+                      title="Xóa báo cáo này"
+                      aria-label={`Xóa báo cáo ${rep.product_title || rep.session_id.slice(0, 8)}`}
+                      className="cursor-pointer rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* Shop Orders */}
+          <div className="rounded-lg border border-slate-200 bg-white p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <strong className="text-slate-900">
+                Lịch sử đơn nâng cấp ({detail.orders.length})
+              </strong>
+              <span className="text-[11px] text-slate-500">
+                {detail.user.has_google ? 'Đăng nhập Google' : 'Email & Mật khẩu'} ·{' '}
+                {detail.user.active_sessions ?? 0} phiên online
+              </span>
+            </div>
+            {detail.orders.length === 0 ? (
+              <p className="rounded bg-slate-50 p-3 text-center text-slate-500">
+                Shop chưa tạo đơn thanh toán nào.
+              </p>
+            ) : (
+              <ul className="max-h-64 divide-y divide-slate-100 overflow-y-auto pr-1">
+                {detail.orders.map((ord) => (
+                  <li key={ord.order_code} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <div className="min-w-0">
+                      <p className="font-mono-num font-semibold text-slate-900">
+                        {ord.order_code} · {planName[ord.target_plan]} ({ord.months} tháng)
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {localTime(ord.created_at)}
+                        {ord.transaction_ref ? ` · Mã GD: ${ord.transaction_ref}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <strong className="font-mono-num text-slate-900">{currency(ord.amount_vnd)}</strong>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${orderState[ord.status].style}`}
+                      >
+                        {orderState[ord.status].label}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ShopActions({
+  user,
+  save,
+  onMutated,
+}: {
+  user: AdminUserItem;
+  save: SaveAction;
+  onMutated: () => void;
+}) {
+  const { confirm, toast } = useUiFeedback();
+  const [mode, setMode] = useState<'none' | 'detail' | 'plan' | 'note' | 'password'>('none');
   const [plan, setPlan] = useState<PlanId>(user.plan);
   const [days, setDays] = useState('30');
   const [note, setNote] = useState(user.admin_note ?? '');
+  const [newPassword, setNewPassword] = useState('');
 
   async function changePlan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -651,19 +882,57 @@ function ShopActions({ user, save }: { user: AdminUserItem; save: SaveAction }) 
     );
   }
 
+  async function submitResetPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (newPassword.length < 12) return;
+    const accepted = await confirm({
+      tone: 'warning',
+      title: `Đặt lại mật khẩu cho ${user.email}`,
+      description:
+        'Mật khẩu mới sẽ có hiệu lực ngay lập tức và toàn bộ phiên đăng nhập cũ (Web + Chrome Extension) sẽ bị ngắt.',
+      details: [
+        { label: 'Tài khoản shop', value: user.email },
+        { label: 'Độ dài mật khẩu mới', value: `${newPassword.length} ký tự`, mono: true },
+      ],
+      confirmLabel: 'Cập nhật mật khẩu mới',
+      cancelLabel: 'Hủy',
+    });
+    if (!accepted) return;
+    const pw = newPassword;
+    void save(async () => {
+      await adminResetUserPassword(user.id, pw);
+      setNewPassword('');
+      setMode('none');
+    }, `Đã đặt lại mật khẩu và ngắt phiên cũ của ${user.email}.`);
+  }
+
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
-          className={secondary}
+          className={mode === 'detail' ? primary : secondary}
+          onClick={() => setMode(mode === 'detail' ? 'none' : 'detail')}
+        >
+          <Eye size={14} aria-hidden="true" /> Hồ sơ
+        </button>
+        <button
+          type="button"
+          className={mode === 'plan' ? primary : secondary}
           onClick={() => setMode(mode === 'plan' ? 'none' : 'plan')}
         >
           {mode === 'plan' ? 'Đóng' : 'Cấp gói VIP'}
         </button>
         <button
           type="button"
-          className={secondary}
+          className={mode === 'password' ? primary : secondary}
+          onClick={() => setMode(mode === 'password' ? 'none' : 'password')}
+        >
+          <KeyRound size={14} aria-hidden="true" /> Đổi MK
+        </button>
+        <button
+          type="button"
+          className={mode === 'note' ? primary : secondary}
           onClick={() => setMode(mode === 'note' ? 'none' : 'note')}
         >
           <FileText size={14} aria-hidden="true" /> Ghi chú
@@ -699,6 +968,32 @@ function ShopActions({ user, save }: { user: AdminUserItem; save: SaveAction }) 
         <button
           type="button"
           className={secondary}
+          title="Đăng xuất tài khoản khỏi mọi trình duyệt & Extension mà không khóa tài khoản"
+          onClick={async () => {
+            const accepted = await confirm({
+              tone: 'warning',
+              title: 'Đăng xuất ép buộc khỏi mọi thiết bị',
+              description: `Ngắt toàn bộ phiên đang đăng nhập (Web + Chrome Extension) của ${user.email}? Tài khoản vẫn hoạt động bình thường khi đăng nhập lại.`,
+              details: [
+                { label: 'Tài khoản shop', value: user.email },
+                { label: 'Phiên đang online', value: String(user.active_sessions ?? 0), mono: true },
+              ],
+              confirmLabel: 'Ngắt mọi phiên ngay',
+              cancelLabel: 'Hủy',
+            });
+            if (accepted) {
+              void save(async () => {
+                const res = await adminRevokeUserSessions(user.id);
+                return res;
+              }, `Đã đăng xuất từ xa toàn bộ thiết bị của ${user.email}.`);
+            }
+          }}
+        >
+          <LogOut size={14} aria-hidden="true" /> Ngắt phiên
+        </button>
+        <button
+          type="button"
+          className={secondary}
           onClick={async () => {
             const locking = user.is_active;
             const accepted = await confirm({
@@ -729,7 +1024,42 @@ function ShopActions({ user, save }: { user: AdminUserItem; save: SaveAction }) 
           )}
           {user.is_active ? 'Khóa' : 'Mở khóa'}
         </button>
+        <button
+          type="button"
+          className="inline-flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100"
+          onClick={async () => {
+            const accepted = await confirm({
+              tone: 'danger',
+              title: `Xóa vĩnh viễn tài khoản ${user.email}`,
+              description:
+                'Thao tác này không thể hoàn tác. Toàn bộ báo cáo đã lưu, cài đặt cảnh báo và phiên đăng nhập của shop sẽ bị xóa sạch. (Hệ thống tự chặn xóa nếu shop đã có đơn thanh toán đã duyệt để bảo toàn sổ kế toán.)',
+              details: [
+                { label: 'Email bị xóa', value: user.email, highlight: true },
+                { label: 'Số báo cáo sẽ xóa', value: String(user.report_count), mono: true },
+              ],
+              confirmLabel: 'Xóa vĩnh viễn tài khoản',
+              cancelLabel: 'Hủy bỏ',
+            });
+            if (accepted) {
+              void save(
+                () => adminDeleteUser(user.id),
+                `Đã xóa vĩnh viễn tài khoản ${user.email} và toàn bộ dữ liệu liên quan.`,
+              );
+            }
+          }}
+        >
+          <Trash2 size={14} aria-hidden="true" /> Xóa
+        </button>
       </div>
+
+      {mode === 'detail' && (
+        <ShopDetailPanel
+          userId={user.id}
+          userEmail={user.email}
+          onClose={() => setMode('none')}
+          onMutated={onMutated}
+        />
+      )}
 
       {mode === 'plan' && (
         <form
@@ -780,6 +1110,55 @@ function ShopActions({ user, save }: { user: AdminUserItem; save: SaveAction }) 
         </form>
       )}
 
+      {mode === 'password' && (
+        <form
+          onSubmit={submitResetPassword}
+          className="flex w-full flex-wrap items-end gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs"
+        >
+          <label className="min-w-60 flex-1 font-semibold text-slate-800">
+            Mật khẩu mới cho {user.email} (12–128 ký tự)
+            <input
+              type="text"
+              required
+              minLength={12}
+              maxLength={128}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Nhập mật khẩu mới hoặc bấm Tự sinh"
+              className={`${input} font-mono-num`}
+            />
+          </label>
+          <button
+            type="button"
+            className={secondary}
+            onClick={() => setNewPassword(generateStrongPassword(14))}
+          >
+            <Sparkles size={14} aria-hidden="true" /> Tự sinh MK mạnh
+          </button>
+          {newPassword && (
+            <button
+              type="button"
+              className={secondary}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(
+                    `Email: ${user.email}\nMật khẩu mới: ${newPassword}`,
+                  );
+                  toast.success('Đã sao chép thông tin đăng nhập mới');
+                } catch {
+                  toast.warning('Không thể tự động sao chép', newPassword);
+                }
+              }}
+            >
+              <Copy size={14} aria-hidden="true" /> Sao chép
+            </button>
+          )}
+          <button type="submit" disabled={newPassword.length < 12} className={primary}>
+            <KeyRound size={14} aria-hidden="true" /> Lưu mật khẩu mới
+          </button>
+        </form>
+      )}
+
       {mode === 'note' && (
         <form
           onSubmit={saveNote}
@@ -814,6 +1193,7 @@ function ShopListPanel({
   onPlanFilter,
   onSortBy,
   save,
+  onRefresh,
 }: {
   users: AdminUserItem[];
   query: string;
@@ -823,30 +1203,189 @@ function ShopListPanel({
   onPlanFilter: (value: PlanFilter) => void;
   onSortBy: (value: UserSort) => void;
   save: SaveAction;
+  onRefresh: () => void;
 }) {
   const { toast } = useUiFeedback();
   const [text, setText] = useState(query);
+  const [showCreate, setShowCreate] = useState(false);
+  const [newEmail, setNewEmail] = useState('');
+  const [newPass, setNewPass] = useState(() => generateStrongPassword(14));
+  const [newPlan, setNewPlan] = useState<PlanId>('free');
+  const [newDays, setNewDays] = useState('30');
+  const [newNote, setNewNote] = useState('');
+
+  async function handleCreateShop(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const emailClean = newEmail.trim();
+    if (!emailClean || newPass.length < 12) return;
+    await save(async () => {
+      await adminCreateUser({
+        email: emailClean,
+        password: newPass,
+        plan: newPlan,
+        duration_days: newPlan === 'free' ? 30 : Number(newDays) || 30,
+        admin_note: newNote.trim(),
+      });
+      setNewEmail('');
+      setNewNote('');
+      setNewPass(generateStrongPassword(14));
+      setShowCreate(false);
+    }, `Đã tạo tài khoản shop ${emailClean} (${planName[newPlan]}).`);
+  }
+
   return (
     <section className={card}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-bold text-slate-900">Quản lý Tài khoản & CRM Chủ shop</h2>
+          <h2 className="font-bold text-slate-900">Quản lý Tài khoản & Toàn bộ Shop đăng ký</h2>
           <p className="mt-0.5 text-xs text-slate-600">
-            Đang hiển thị {users.length} tài khoản · Theo dõi tần suất dùng AI, báo cáo gần nhất và chăm sóc gia hạn.
+            Đang hiển thị {users.length} tài khoản · Tạo mới, xem hồ sơ báo cáo, cấp gói VIP, đặt lại mật khẩu, đá phiên hoặc xóa tài khoản.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={users.length === 0}
-          onClick={() => {
-            downloadAdminUsersCsv(users);
-            toast.success('Đã xuất danh sách Shop (.CSV)', `${users.length} tài khoản đã tải xuống máy.`);
-          }}
-          className={secondary}
-        >
-          <Download size={14} aria-hidden="true" /> Xuất danh sách (.CSV)
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowCreate((v) => !v)}
+            className={primary}
+          >
+            <UserPlus size={14} aria-hidden="true" />
+            <span>{showCreate ? 'Đóng form tạo shop' : 'Tạo tài khoản shop'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={users.length === 0}
+            onClick={() => {
+              downloadAdminUsersCsv(users);
+              toast.success('Đã xuất danh sách Shop (.CSV)', `${users.length} tài khoản đã tải xuống máy.`);
+            }}
+            className={secondary}
+          >
+            <Download size={14} aria-hidden="true" /> Xuất danh sách (.CSV)
+          </button>
+        </div>
       </div>
+
+      {showCreate && (
+        <form
+          onSubmit={handleCreateShop}
+          className="mt-4 space-y-3 rounded-xl border border-blue-200 bg-blue-50/50 p-4 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-blue-950">Tạo tài khoản Shop trực tiếp (bỏ qua OTP)</h3>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!newEmail.trim() || !newPass) return;
+                try {
+                  await navigator.clipboard.writeText(
+                    `Tài khoản ReviewPulse VN\nEmail: ${newEmail.trim()}\nMật khẩu: ${newPass}\nGói: ${planName[newPlan]}`,
+                  );
+                  toast.success('Đã sao chép thông tin bàn giao cho shop');
+                } catch {
+                  toast.warning('Không thể tự động sao chép', newPass);
+                }
+              }}
+              className={secondary}
+            >
+              <Copy size={13} aria-hidden="true" /> Chép Email + MK để gửi khách
+            </button>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="font-semibold text-slate-700">
+              Email tài khoản shop
+              <input
+                type="email"
+                required
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder="shop.khachhang@gmail.com"
+                className={input}
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              Mật khẩu (12–128 ký tự)
+              <div className="mt-1 flex gap-1.5">
+                <input
+                  type="text"
+                  required
+                  minLength={12}
+                  maxLength={128}
+                  value={newPass}
+                  onChange={(e) => setNewPass(e.target.value)}
+                  className="font-mono-num block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => setNewPass(generateStrongPassword(14))}
+                  title="Tạo mật khẩu ngẫu nhiên mới"
+                  className={secondary}
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                </button>
+              </div>
+            </label>
+            <label className="font-semibold text-slate-700">
+              Gói khởi tạo
+              <select
+                value={newPlan}
+                onChange={(e) => setNewPlan(e.target.value as PlanId)}
+                className={input}
+              >
+                <option value="free">Miễn phí</option>
+                <option value="pro">Pro</option>
+                <option value="business">Business</option>
+              </select>
+            </label>
+            {newPlan !== 'free' ? (
+              <label className="font-semibold text-slate-700">
+                Thời hạn gói (ngày)
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={newDays}
+                  onChange={(e) => setNewDays(e.target.value)}
+                  className={input}
+                />
+              </label>
+            ) : (
+              <label className="font-semibold text-slate-700">
+                Ghi chú CSKH (tùy chọn)
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={newNote}
+                  onChange={(e) => setNewNote(e.target.value)}
+                  placeholder="VD: Shop bán gia dụng Shopee"
+                  className={input}
+                />
+              </label>
+            )}
+          </div>
+          {newPlan !== 'free' && (
+            <label className="block font-semibold text-slate-700">
+              Ghi chú CSKH (tùy chọn)
+              <input
+                type="text"
+                maxLength={300}
+                value={newNote}
+                onChange={(e) => setNewNote(e.target.value)}
+                placeholder="VD: Khách đối tác / Dùng thử Pro 14 ngày"
+                className={input}
+              />
+            </label>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button type="button" onClick={() => setShowCreate(false)} className={secondary}>
+              Hủy
+            </button>
+            <button type="submit" disabled={!newEmail.trim() || newPass.length < 12} className={primary}>
+              <UserPlus size={14} aria-hidden="true" /> Tạo tài khoản ngay
+            </button>
+          </div>
+        </form>
+      )}
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <form
@@ -919,6 +1458,14 @@ function ShopListPanel({
                 >
                   {u.role === 'admin' ? 'Chủ hệ thống' : planName[u.plan]}
                 </span>
+                <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                  {u.has_google ? 'Google' : 'Email / MK'}
+                </span>
+                {(u.active_sessions ?? 0) > 0 && (
+                  <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
+                    {u.active_sessions} phiên online
+                  </span>
+                )}
                 {!u.is_active && (
                   <span className="rounded bg-red-100 px-2 py-0.5 text-red-800">Đã khóa</span>
                 )}
@@ -927,9 +1474,10 @@ function ShopListPanel({
                 )}
               </div>
               <p className="text-xs text-slate-600">
+                Đăng ký: {localTime(u.created_at)} ·{' '}
                 <strong className="font-mono-num text-slate-800">{u.report_count}</strong> báo cáo · Hôm nay dùng{' '}
-                <strong className="font-mono-num text-slate-800">{u.analysis_used_today}</strong> lượt phân tích &{' '}
-                <strong className="font-mono-num text-slate-800">{u.tools_used_today}</strong> lượt công cụ
+                <strong className="font-mono-num text-slate-800">{u.analysis_used_today}</strong> phân tích &{' '}
+                <strong className="font-mono-num text-slate-800">{u.tools_used_today}</strong> công cụ
                 {u.last_report_at ? ` · Quét gần nhất: ${localTime(u.last_report_at)}` : ''}
               </p>
               {u.admin_note && (
@@ -938,7 +1486,7 @@ function ShopListPanel({
                 </p>
               )}
             </div>
-            {u.role !== 'admin' && <ShopActions user={u} save={save} />}
+            {u.role !== 'admin' && <ShopActions user={u} save={save} onMutated={onRefresh} />}
           </li>
         ))}
       </ul>
@@ -1636,7 +2184,7 @@ async function loadPanel(
 
 export function AdminConsoleView() {
   const { toast } = useUiFeedback();
-  const [tab, setTab] = useState<Tab>('orders');
+  const [tab, setTab] = useState<Tab>('users');
   const [query, setQuery] = useState('');
   const [planFilter, setPlanFilter] = useState<PlanFilter>('');
   const [sortBy, setSortBy] = useState<UserSort>('newest');
@@ -1666,7 +2214,6 @@ export function AdminConsoleView() {
       })
       .catch((err) => {
         if (active) {
-          setOverview(null);
           setError(errorText(err));
         }
       })
@@ -1754,6 +2301,15 @@ export function AdminConsoleView() {
               >
                 <Icon size={15} aria-hidden="true" />
                 <span>{label}</span>
+                {id === 'users' && (overview?.total_users ?? 0) > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                      tab === id ? 'bg-white text-blue-900' : 'bg-blue-50 text-blue-800'
+                    }`}
+                  >
+                    {overview?.total_users}
+                  </span>
+                )}
                 {id === 'orders' && (overview?.pending_orders ?? 0) > 0 && (
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
@@ -1803,6 +2359,7 @@ export function AdminConsoleView() {
             onPlanFilter={setPlanFilter}
             onSortBy={setSortBy}
             save={save}
+            onRefresh={() => setVersion((v) => v + 1)}
           />
         )}
         {panel?.id === 'promos' && <PromosPanel promos={panel.promos} save={save} />}

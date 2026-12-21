@@ -11,7 +11,6 @@ import {
 import { downloadCsvReport, downloadMarkdownReport } from '../api';
 import type { AnalysisResult } from '../types';
 import {
-  computeAverageStar,
   computeHealthScore,
   computeRatingBreakdown,
   computeVariantRisk,
@@ -58,8 +57,10 @@ export function ProductIntelligenceStrip({
   const source = safeProductUrl(result.source_url);
   const platform = detectPlatform(result.source_url, result.product_title);
   const health = computeHealthScore(result);
-  const avgStar = computeAverageStar(result.reviews);
-  const ratings = computeRatingBreakdown(result.reviews);
+  const population = result.gemini_reviews != null ? result.rating_counts : undefined;
+  const ratings = computeRatingBreakdown(result.reviews, population);
+  const ratedCount = ratings.reduce((sum, bucket) => sum + bucket.count, 0);
+  const avgStar = ratedCount ? Number((ratings.reduce((sum, b) => sum + b.count * b.star, 0) / ratedCount).toFixed(2)) : null;
   const variants = computeVariantRisk(result.reviews);
   const hasRatedReviews = ratings.some((b) => b.count > 0);
 
@@ -87,10 +88,27 @@ export function ProductIntelligenceStrip({
                   {result.mode === 'gemini_live' ? 'Gemini' : 'Phân tích cơ bản'}
                 </span>
               </span>
-              {avgStar !== null && (
-                <span className="font-mono-num inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+              {result.marketplace_rating != null && (
+                <span
+                  title="Điểm đánh giá tổng hiển thị công khai trên toàn trang sản phẩm của sàn (gồm cả lượt chấm sao không viết bình luận)."
+                  className="font-mono-num inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900"
+                >
                   <Star className="h-3 w-3 fill-amber-500 text-amber-500" aria-hidden="true" />
-                  {avgStar} / 5.0
+                  <span>
+                    Điểm sàn: {result.marketplace_rating.toFixed(1)} / 5
+                    {result.marketplace_rating_count ? ` (${result.marketplace_rating_count} đánh giá)` : ''}
+                  </span>
+                </span>
+              )}
+              {avgStar !== null && (
+                <span
+                  title="Trung bình số sao tính riêng trên các bình luận có chữ bạn đã gom về để phân tích (có thể khác điểm sàn nếu bạn lọc riêng 1–3 sao hoặc chỉ gom vài trang đầu)."
+                  className="font-mono-num inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                >
+                  <Star className="h-3 w-3 fill-slate-400 text-slate-400" aria-hidden="true" />
+                  <span>
+                    TB mẫu quét: {avgStar.toFixed(2)} / 5 ({ratedCount.toLocaleString('vi-VN')} mẫu)
+                  </span>
                 </span>
               )}
               {source && (
@@ -110,6 +128,19 @@ export function ProductIntelligenceStrip({
               {result.product_title || 'Báo cáo phân tích đánh giá sản phẩm'}
             </h2>
             <p className="text-xs text-slate-500">{result.mode_note}</p>
+            {result.gemini_reviews != null && (
+              <div className="mt-1 text-xs text-slate-600">
+                {result.collection_mode && <strong>{result.collection_mode === 'quick' ? 'Phân tích nhanh' : 'Gom toàn bộ'} · </strong>}
+                {result.collection_mode && <span>
+                  {result.collection_filter && `${result.collection_filter} · `}
+                  {result.first_page && result.last_page && `Trang ${result.first_page}–${result.last_page} · `}
+                  {result.collection_finished === false && 'Đã gửi phần gom hiện có · '}
+                </span>}
+                Hệ thống thống kê {result.kpis.total_reviews.toLocaleString('vi-VN')} đánh giá đã thu.
+                {' '}Gemini phân loại thành công {result.gemini_reviews}/{result.kpis.valid_reviews} đánh giá hợp lệ.
+                {result.gemini_reviews < result.kpis.valid_reviews && ' Các đánh giá hợp lệ còn lại được phân loại bằng bộ quy tắc tiêu chuẩn.'}
+              </div>
+            )}
           </div>
 
           {/* Health Score + Action buttons */}
@@ -121,7 +152,7 @@ export function ProductIntelligenceStrip({
             >
               <div>
                 <p className="text-[10px] font-bold tracking-wider uppercase opacity-80">
-                  Điểm sức khỏe VOC
+                  Điểm sức khỏe đánh giá
                 </p>
                 <p className="text-xs font-semibold">{health.label}</p>
               </div>
@@ -173,9 +204,18 @@ export function ProductIntelligenceStrip({
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs lg:col-span-5">
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Phân bổ xếp hạng sao</h3>
+              <h3 className="text-sm font-bold text-slate-900">Phân bổ số sao trên mẫu đã quét</h3>
               <p className="text-xs text-slate-500">
-                Thống kê trực tiếp trên tập review hợp lệ có ghi nhận số sao
+                {population ? 'Tính trên toàn bộ đánh giá đã thu có số sao' : 'Tính trên các đánh giá hợp lệ có số sao'}
+                {Boolean(population?.unknown) && ` · ${population?.unknown} đánh giá chưa có số sao`}
+                {result.marketplace_rating != null && (
+                  <>
+                    {' '}· Điểm toàn sàn:{' '}
+                    <strong className="font-mono-num text-amber-800">
+                      {result.marketplace_rating.toFixed(1)}/5
+                    </strong>
+                  </>
+                )}
               </p>
             </div>
             <Star className="h-4 w-4 text-amber-500" aria-hidden="true" />

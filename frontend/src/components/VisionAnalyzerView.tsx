@@ -37,18 +37,30 @@ export function VisionAnalyzerView() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const appendFiles = useCallback((files: File[]) => {
-    const valid = files.filter(
+    const MAX_FILE_BYTES = 5 * 1024 * 1024;
+    const validType = files.filter(
       (f) =>
         ['image/png', 'image/jpeg', 'image/webp'].includes(f.type) ||
         /\.(png|jpe?g|webp)$/i.test(f.name),
     );
-    if (valid.length === 0) {
+    if (validType.length === 0) {
       setError('Chỉ hỗ trợ ảnh định dạng .png, .jpg hoặc .webp.');
       return;
     }
-    setError(null);
+    const valid = validType.filter((f) => f.size <= MAX_FILE_BYTES);
+    const oversizedCount = validType.length - valid.length;
+    if (valid.length === 0) {
+      setError('Ảnh vượt quá dung lượng tối đa 5 MB mỗi ảnh.');
+      return;
+    }
+    let overflowMsg: string | null = oversizedCount > 0
+      ? `Đã bỏ qua ${oversizedCount} ảnh vượt quá 5 MB.`
+      : null;
     setStaged((prev) => {
       const remaining = Math.max(0, MAX_IMAGES - prev.length);
+      if (valid.length > remaining) {
+        overflowMsg = `Tối đa ${MAX_IMAGES} ảnh mỗi lần phân tích.`;
+      }
       const picked = valid.slice(0, remaining).map((file, idx) => ({
         id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
         file: file.name
@@ -58,11 +70,9 @@ export function VisionAnalyzerView() {
             }),
         previewUrl: URL.createObjectURL(file),
       }));
-      if (valid.length > remaining) {
-        setError(`Tối đa ${MAX_IMAGES} ảnh mỗi lần phân tích.`);
-      }
       return [...prev, ...picked];
     });
+    setError(overflowMsg);
   }, []);
 
   useEffect(() => {
@@ -271,13 +281,13 @@ export function VisionAnalyzerView() {
               ) : (
                 <Camera className="h-4 w-4" aria-hidden="true" />
               )}
-              <span>{loading ? 'Đang phân tích bằng Gemini AI...' : 'Phân tích ảnh đã chọn'}</span>
+              <span>{loading ? 'Đang soi ảnh bằng AI...' : 'Phân tích ảnh đã chọn'}</span>
             </button>
           </div>
         </div>
 
         {error && (
-          <div className="mt-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+          <div role="alert" className="mt-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
             <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{error}</span>
           </div>
@@ -299,7 +309,7 @@ export function VisionAnalyzerView() {
                   >
                     <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                     {visionResult.mode === 'gemini_live'
-                      ? 'Gemini AI Vision'
+                      ? 'Phân tích ảnh AI chuyên sâu'
                       : 'Bộ phân tích tiêu chuẩn'}
                   </span>
                 </div>
@@ -318,8 +328,8 @@ export function VisionAnalyzerView() {
             </div>
 
             <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-              <span className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
-                Số lỗi Python tự đếm:
+              <span className="text-[11px] font-semibold tracking-wide text-slate-600 uppercase">
+                Thống kê nhóm lỗi phát hiện:
               </span>
               {Object.entries(visionResult.defect_counts).map(([cat, count]) => (
                 <span

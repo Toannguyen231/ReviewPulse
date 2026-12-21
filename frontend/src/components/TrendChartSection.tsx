@@ -111,7 +111,7 @@ export function TrendChartSection({ trends, painPoints }: TrendChartSectionProps
         <div className="mb-4 space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
           <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
             <AlertOctagon className="h-4 w-4 shrink-0 text-[var(--color-accent)]" aria-hidden="true" />
-            <span>Phát hiện biến động lỗi tăng đột biến (Python tự tính)</span>
+            <span>Phát hiện biến động lỗi tăng đột biến theo thời gian</span>
           </div>
           <ul className="space-y-1 text-xs leading-relaxed text-amber-950">
             {trends.spike_alerts.map((alert, idx) => (
@@ -129,9 +129,8 @@ export function TrendChartSection({ trends, painPoints }: TrendChartSectionProps
             ? 'Toàn bộ đánh giá nằm trong cùng 1 tháng. Hãy chuyển sang chế độ "Theo tuần" để xem biểu đồ chi tiết.'
             : (
               <>
-                Cần tối thiểu 2 mốc thời gian khác nhau trong cột{' '}
-                <span className="font-mono-num font-semibold text-slate-700">created_at</span>{' '}
-                (định dạng <span className="font-mono-num">YYYY-MM-DD</span> hoặc{' '}
+                Cần tối thiểu 2 mốc thời gian khác nhau trong dữ liệu ngày đánh giá
+                (ví dụ <span className="font-mono-num">YYYY-MM-DD</span> hoặc{' '}
                 <span className="font-mono-num">DD/MM/YYYY</span>) để vẽ biểu đồ xu hướng và phát hiện lô hàng lỗi sớm.
               </>
             )}

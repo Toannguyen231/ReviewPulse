@@ -32,8 +32,21 @@ from .ai_service import (
     rewrite_listing_with_fallback,
     split_batches,
 )
-from .alerts import format_alert_digest, send_or_simulate_alert
-from .auth import CurrentAdmin, CurrentShop, router as auth_router, signing_key
+from .alerts import (
+    _validate_safe_webhook_url,
+    format_alert_digest,
+    is_valid_telegram_chat_id,
+    is_valid_telegram_token,
+    send_or_simulate_alert,
+)
+from .auth import (
+    CurrentAdmin,
+    CurrentShop,
+    hash_password_checked,
+    router as auth_router,
+    signing_key,
+    validate_and_normalize_email,
+)
 from .cleaner import filter_spam_reviews, parse_csv_path, parse_raw_text, parse_uploaded_bytes
 from .inputs import BodyLimit, clean_image, production, source_link, test_inputs, validate_rows
 from .limits import (
@@ -48,13 +61,19 @@ from .limits import (
     reserve_ai,
 )
 from .mailer import get_google_client_id, is_email_delivery_enabled
+from .sampling import prepare_sample, rating_counts, report_context
 from .schemas import (
+    MAX_EXTENSION_ROWS,
+    CollectionDetails,
     AdminAuditItem,
+    AdminCreateUserInput,
     AdminOrderItem,
     AdminOverviewResponse,
     AdminProcessOrderInput,
+    AdminResetPasswordInput,
     AdminSystemSettings,
     AdminUpdateUserInput,
+    AdminUserDetailResponse,
     AdminUserItem,
     AlertConfigInput,
     AlertConfigResponse,
@@ -63,7 +82,6 @@ from .schemas import (
     BillingOrderItem,
     BillingOverviewResponse,
     BillingSettingsInput,
-    ClassifiedItem,
     CreateBillingOrderInput,
     ExtensionAnalyzeRequest,
     ListingRewriteRequest,
@@ -82,9 +100,15 @@ from .storage import (
     BillingConflict,
     admin_audit_log,
     admin_create_promo_code,
+    admin_create_user,
+    admin_delete_user,
+    admin_delete_user_report,
+    admin_get_user_detail,
     admin_list_promo_codes,
     admin_list_users,
     admin_overview_stats,
+    admin_reset_user_password,
+    admin_revoke_user_sessions,
     admin_toggle_promo_code,
     admin_update_user,
     create_billing_order,
@@ -102,6 +126,7 @@ from .storage import (
     preview_promo_code,
     process_billing_order,
     redeem_gift_code,
+    claim_collection,
     save_session_db,
     shop_billing,
     update_alert_settings,
@@ -118,7 +143,7 @@ MAX_VISION_FILE_BYTES = 5 * 1024 * 1024
 
 
 def _save_session(user_id: str, result: AnalysisResult) -> AnalysisResult:
-    saved = result.model_copy(update={"session_id": uuid.uuid4().hex})
+    saved = result.model_copy(update={"session_id": result.session_id or uuid.uuid4().hex})
     save_session_db(user_id, saved)
     try:
         cfg = get_alert_settings_raw(user_id)
@@ -128,8 +153,8 @@ def _save_session(user_id: str, result: AnalysisResult) -> AnalysisResult:
             and saved.kpis.negative_count >= cfg["min_negative_reviews"]
         ):
             send_or_simulate_alert(user_id, saved, cfg, dry_run=False)
-    except Exception:
-        logger.warning("Automatic alert failed for session %s", saved.session_id)
+    except Exception as exc:
+        logger.warning("Automatic alert failed for session %s (%s)", saved.session_id, type(exc).__name__)
     return saved
 
 
@@ -137,13 +162,14 @@ def _owned_session(user_id: str, session_id: str) -> AnalysisResult:
     result = get_session_db(user_id, session_id)
     if result is None:
         raise HTTPException(404, "Không tìm thấy báo cáo.")
-    # Older reports may contain the private model identifier in both metadata fields.
+    # Older reports may contain the private model identifier or dev jargon in metadata fields.
     if result.mode == "gemini_live":
         result.model_name = PUBLIC_AI_BRAND
         result.mode_note = _build_mode_note(True, None)
     else:
         result.model_name = PUBLIC_FALLBACK_BRAND
-        if "gemini-" in result.mode_note.lower() or "demo" in result.mode_note.lower():
+        lower_note = result.mode_note.lower()
+        if "gemini-" in lower_note or "demo" in lower_note or "python" in lower_note:
             result.mode_note = "Báo cáo đã lưu dùng bộ phân tích tiêu chuẩn."
     result.source_url = source_link(result.source_url)
     return result
@@ -224,7 +250,11 @@ async def protect_api(request: Request, call_next):
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+        if production():
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
@@ -269,6 +299,8 @@ def _load_input_rows(
 
 
 def _reserve_analysis(user_id: str, rows: list[dict[str, Any]]) -> str | None:
+    if not rows:
+        return "Không có đánh giá phù hợp với giới hạn ký tự của mẫu. Hệ thống đã tự động thống kê toàn bộ dữ liệu."
     chars = sum(len(str(row["review_id"])) + len(row["comment"]) for row in rows)
     return reserve_ai(user_id, "analysis", chars=chars, reviews=len(rows))
 
@@ -277,7 +309,7 @@ def _build_mode_note(used_live: bool, demo_reason: str | None) -> str:
     if used_live:
         return (
             f"Đang phân tích trực tiếp bằng {PUBLIC_AI_BRAND}. "
-            "Toàn bộ số lượng và % do Python tự đếm chính xác."
+            "Toàn bộ số lượng và tỷ lệ % được hệ thống thống kê tự động chính xác."
         )
     return demo_reason or "Gemini tạm gián đoạn. Đã tính một lượt và chuyển sang bộ phân tích tiêu chuẩn."
 
@@ -314,6 +346,9 @@ def _run_sync_pipeline(
     raw_rows: list[dict[str, Any]],
     product_title: str = "",
     source_url: str = "",
+    plan: str = "free",
+    collection: CollectionDetails | None = None,
+    session_id: str = "",
 ) -> AnalysisResult:
     if not raw_rows:
         raise HTTPException(status_code=400, detail="Không có dòng dữ liệu nào để phân tích.")
@@ -328,21 +363,24 @@ def _run_sync_pipeline(
             ),
         )
 
-    batches = split_batches(valid_rows, BATCH_SIZE)
-    classified_map: dict[str, ClassifiedItem] = {}
-    demo_reason = _reserve_analysis(user_id, valid_rows)
+    sample, classified_map = prepare_sample(valid_rows, plan)
+    batches = split_batches(sample, BATCH_SIZE)
+    gemini_reviews = 0
+    demo_reason = _reserve_analysis(user_id, sample)
     used_live_all = demo_reason is None
 
     for batch in batches:
         items, used_live, _ = classify_batch_with_fallback(batch, force_demo=not used_live_all)
-        if not used_live:
+        if used_live:
+            gemini_reviews += sum(not item._missing_from_response for item in items)
+        else:
             used_live_all = False
         for item in items:
             classified_map[item.review_id] = item
 
     agg = aggregate_results(len(raw_rows), valid_rows, spam_rows, classified_map)
     action_report, report_live, _ = generate_report_with_fallback(
-        agg["_report_context"], use_live=used_live_all
+        report_context(agg, len(sample) < len(valid_rows)), use_live=used_live_all
     )
     used_live_all = used_live_all and report_live
 
@@ -350,6 +388,10 @@ def _run_sync_pipeline(
     result = AnalysisResult(
         product_title=product_title,
         source_url=source_url,
+        session_id=session_id,
+        **(collection.model_dump(include=set(CollectionDetails.model_fields)) if collection else {}),
+        rating_counts=rating_counts(raw_rows),
+        gemini_reviews=gemini_reviews,
         mode=mode,
         mode_note=_build_mode_note(used_live_all, demo_reason),
         model_name=PUBLIC_AI_BRAND if used_live_all else PUBLIC_FALLBACK_BRAND,
@@ -377,7 +419,7 @@ async def analyze_sync(
     file_bytes = await file.read() if file is not None else None
     raw_rows = await asyncio.to_thread(_load_input_rows, file, file_bytes, raw_text, use_sample)
     title = "Bộ dữ liệu mẫu 80 review Shopee" if use_sample else (file.filename or "" if file else "")
-    return await asyncio.to_thread(_run_sync_pipeline, shop.id, raw_rows, product_title=title)
+    return await asyncio.to_thread(_run_sync_pipeline, shop.id, raw_rows, product_title=title, plan=shop.plan)
 
 
 @app.post("/api/analyze/extension", response_model=AnalysisResult)
@@ -405,11 +447,24 @@ def analyze_extension(req: ExtensionAnalyzeRequest, shop: LimitedShop) -> Analys
             }
         )
 
-    return _run_sync_pipeline(
-        shop.id, validate_rows(raw_rows),
-        product_title=req.product_title.strip(),
-        source_url=source_link(req.source_url),
-    )
+    rows = validate_rows(raw_rows, MAX_EXTENSION_ROWS)
+
+    def analyze(session_id: str = "") -> AnalysisResult:
+        return _run_sync_pipeline(
+            shop.id, rows, req.product_title.strip(), source_link(req.source_url),
+            plan=shop.plan, collection=req, session_id=session_id,
+        )
+
+    if req.collection_id is None:
+        return analyze()
+    session_id = uuid.uuid5(uuid.NAMESPACE_URL, f"reviewpulse/{shop.id}/{req.collection_id}").hex
+    with claim_collection(session_id) as claimed:
+        existing = get_session_db(shop.id, session_id)
+        if existing is not None:
+            return existing
+        if not claimed:
+            raise HTTPException(409, "Lượt gom này đang được phân tích. Hãy thử lại sau khi báo cáo hoàn tất.")
+        return analyze(session_id)
 
 
 @app.get("/api/sessions")
@@ -509,7 +564,7 @@ async def vision_analyze(
                 )
             images.append(
                 {
-                    "name": upload.filename or f"anh_{len(images) + 1}.png",
+                    "name": f"anh_{len(images) + 1}.jpg",
                     "mime_type": "image/jpeg",
                     "bytes": await asyncio.to_thread(clean_image, data),
                 }
@@ -546,6 +601,18 @@ def get_alerts_config(shop: CurrentShop) -> AlertConfigResponse:
 
 @app.post("/api/alerts/config", response_model=AlertConfigResponse)
 def save_alerts_config(inp: AlertConfigInput, shop: CurrentShop) -> AlertConfigResponse:
+    token_clean = inp.telegram_bot_token.strip()
+    if token_clean and token_clean != "UNCHANGED" and not token_clean.startswith("***"):
+        if not is_valid_telegram_token(token_clean):
+            raise HTTPException(400, "Định dạng Telegram Bot Token không hợp lệ (ví dụ: 123456789:ABC...).")
+    chat_clean = inp.telegram_chat_id.strip()
+    if chat_clean and not is_valid_telegram_chat_id(chat_clean):
+        raise HTTPException(400, "Telegram Chat ID chỉ được gồm chữ số (có thể bắt đầu bằng dấu - cho nhóm).")
+    webhook_clean = inp.webhook_url.strip()
+    if webhook_clean:
+        ok, err_msg = _validate_safe_webhook_url(webhook_clean)
+        if not ok:
+            raise HTTPException(400, err_msg)
     update_alert_settings(shop.id, inp)
     return _build_alert_config_response(shop.id)
 
@@ -635,12 +702,11 @@ async def analyze_stream(
                     "type": "progress",
                     "step": "cleaning",
                     "progress": 15,
-                    "message": f"Đang đọc {len(raw_rows)} đánh giá và lọc bình luận rác / nhận xu bằng Python...",
+                    "message": f"Đang đọc {len(raw_rows)} đánh giá và tự động lọc bình luận rác / nhận xu...",
                 }
             )
-            await asyncio.sleep(0.25)
 
-            valid_rows, spam_rows = filter_spam_reviews(raw_rows)
+            valid_rows, spam_rows = await asyncio.to_thread(filter_spam_reviews, raw_rows)
             if not valid_rows:
                 yield emit(
                     {
@@ -653,7 +719,9 @@ async def analyze_stream(
                 )
                 return
 
-            batches = split_batches(valid_rows, BATCH_SIZE)
+            sample, classified_map = await asyncio.to_thread(prepare_sample, valid_rows, shop.plan)
+            batches = split_batches(sample, BATCH_SIZE)
+            gemini_reviews = 0
             total_batches = len(batches)
             yield emit(
                 {
@@ -662,14 +730,12 @@ async def analyze_stream(
                     "progress": 25,
                     "message": (
                         f"Đã lọc {len(spam_rows)}/{len(raw_rows)} bình luận rác. "
-                        f"Giữ lại {len(valid_rows)} review hợp lệ (chia {total_batches} lô)."
+                        f"Giữ lại {len(valid_rows)} đánh giá hợp lệ, chọn mẫu {len(sample)} đánh giá trong hạn mức."
                     ),
                 }
             )
-            await asyncio.sleep(0.15)
 
-            classified_map: dict[str, ClassifiedItem] = {}
-            demo_reason = await asyncio.to_thread(_reserve_analysis, shop.id, valid_rows)
+            demo_reason = await asyncio.to_thread(_reserve_analysis, shop.id, sample)
             used_live_all = demo_reason is None
 
             for idx, batch in enumerate(batches, start=1):
@@ -688,9 +754,10 @@ async def analyze_stream(
                 items, used_live, _ = await asyncio.to_thread(
                     classify_batch_with_fallback, batch, not used_live_all
                 )
-                if not used_live:
+                if used_live:
+                    gemini_reviews += sum(not item._missing_from_response for item in items)
+                else:
                     used_live_all = False
-                    await asyncio.sleep(0.28)
                 for item in items:
                     classified_map[item.review_id] = item
 
@@ -699,11 +766,10 @@ async def analyze_stream(
                     "type": "progress",
                     "step": "counting",
                     "progress": 88,
-                    "message": "Python đang tự đếm số lượng và tính chính xác tỷ lệ % từng nhóm lỗi...",
+                    "message": "Hệ thống đang tổng hợp số lượng và tính chính xác tỷ lệ % từng nhóm lỗi...",
                 }
             )
-            agg = aggregate_results(len(raw_rows), valid_rows, spam_rows, classified_map)
-            await asyncio.sleep(0.2)
+            agg = await asyncio.to_thread(aggregate_results, len(raw_rows), valid_rows, spam_rows, classified_map)
 
             yield emit(
                 {
@@ -714,7 +780,7 @@ async def analyze_stream(
                 }
             )
             action_report, report_live, _ = await asyncio.to_thread(
-                generate_report_with_fallback, agg["_report_context"], used_live_all
+                generate_report_with_fallback, report_context(agg, len(sample) < len(valid_rows)), used_live_all
             )
             used_live_all = used_live_all and report_live
 
@@ -727,6 +793,8 @@ async def analyze_stream(
                     mode_note=_build_mode_note(used_live_all, demo_reason),
                     model_name=PUBLIC_AI_BRAND if used_live_all else PUBLIC_FALLBACK_BRAND,
                     batch_count=total_batches,
+                    gemini_reviews=gemini_reviews,
+                    rating_counts=rating_counts(raw_rows),
                     batch_size=BATCH_SIZE,
                     kpis=agg["kpis"],
                     pain_points=agg["pain_points"],
@@ -747,8 +815,8 @@ async def analyze_stream(
                     "data": result.model_dump(),
                 }
             )
-        except Exception:
-            logger.warning("Review analysis or storage failed")
+        except Exception as exc:
+            logger.warning("Review analysis or storage failed (%s)", type(exc).__name__)
             yield emit({"type": "error", "message": "Không thể phân tích hoặc lưu báo cáo. Vui lòng thử lại."})
 
     return StreamingResponse(
@@ -820,6 +888,29 @@ def get_admin_users(
     return admin_list_users(search, next_midnight_timestamp(), plan_filter=plan_filter, sort_by=sort_by)
 
 
+@app.post("/api/admin/users", response_model=AdminUserItem, status_code=201)
+def post_admin_create_user(inp: AdminCreateUserInput, admin: CurrentAdmin) -> dict[str, Any]:
+    clean_email = validate_and_normalize_email(inp.email)
+    pw_hash = hash_password_checked(inp.password)
+    return admin_create_user(
+        admin.id,
+        clean_email,
+        pw_hash,
+        plan=inp.plan,
+        duration_days=inp.duration_days,
+        admin_note=inp.admin_note,
+        midnight_ts=next_midnight_timestamp(),
+    )
+
+
+@app.get("/api/admin/users/{target_user_id}/detail", response_model=AdminUserDetailResponse)
+def get_admin_user_detail(target_user_id: str, _: CurrentAdmin) -> dict[str, Any]:
+    detail = admin_get_user_detail(target_user_id, next_midnight_timestamp())
+    if detail is None:
+        raise HTTPException(404, "Không tìm thấy tài khoản shop.")
+    return detail
+
+
 @app.post("/api/admin/users/{target_user_id}")
 def post_admin_update_user(
     target_user_id: str, inp: AdminUpdateUserInput, admin: CurrentAdmin,
@@ -827,6 +918,40 @@ def post_admin_update_user(
     if not admin_update_user(admin.id, target_user_id, inp):
         raise HTTPException(404, "Không tìm thấy người dùng cần cập nhật.")
     return {"updated": True}
+
+
+@app.post("/api/admin/users/{target_user_id}/reset-password")
+def post_admin_reset_password(
+    target_user_id: str, inp: AdminResetPasswordInput, admin: CurrentAdmin,
+) -> dict[str, bool]:
+    pw_hash = hash_password_checked(inp.new_password)
+    if not admin_reset_user_password(admin.id, target_user_id, pw_hash):
+        raise HTTPException(404, "Không tìm thấy người dùng cần đặt lại mật khẩu.")
+    return {"reset": True}
+
+
+@app.post("/api/admin/users/{target_user_id}/revoke-sessions")
+def post_admin_revoke_sessions(target_user_id: str, admin: CurrentAdmin) -> dict[str, int]:
+    revoked = admin_revoke_user_sessions(admin.id, target_user_id)
+    if revoked is None:
+        raise HTTPException(404, "Không tìm thấy tài khoản shop.")
+    return {"revoked_sessions": revoked}
+
+
+@app.delete("/api/admin/users/{target_user_id}/reports/{session_id}")
+def delete_admin_user_report(
+    target_user_id: str, session_id: str, admin: CurrentAdmin,
+) -> dict[str, bool]:
+    if not admin_delete_user_report(admin.id, target_user_id, session_id):
+        raise HTTPException(404, "Không tìm thấy báo cáo của shop.")
+    return {"deleted": True}
+
+
+@app.delete("/api/admin/users/{target_user_id}")
+def delete_admin_user(target_user_id: str, admin: CurrentAdmin) -> dict[str, bool]:
+    if not admin_delete_user(admin.id, target_user_id):
+        raise HTTPException(404, "Không tìm thấy tài khoản shop cần xóa.")
+    return {"deleted": True}
 
 
 @app.get("/api/admin/orders", response_model=list[AdminOrderItem])

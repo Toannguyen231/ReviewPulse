@@ -62,9 +62,9 @@ class BodyLimit:
         await self.app(scope, bounded_receive, send)
 
 
-def validate_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if len(rows) > MAX_ROWS:
-        raise HTTPException(413, "Mỗi báo cáo hỗ trợ tối đa 3.000 đánh giá.")
+def validate_rows(rows: list[dict[str, Any]], max_rows: int = MAX_ROWS) -> list[dict[str, Any]]:
+    if len(rows) > max_rows:
+        raise HTTPException(413, f"Mỗi báo cáo hỗ trợ tối đa {max_rows} đánh giá.")
     seen: set[str] = set()
     for index, row in enumerate(rows):
         if any("\x00" in v for v in row.values() if isinstance(v, str)):

@@ -83,7 +83,8 @@ export function HistoryView({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Tìm tên sản phẩm..."
-              className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-400 focus:bg-white"
+              aria-label="Tìm báo cáo theo tên sản phẩm"
+              className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder:text-slate-500 focus:border-blue-400 focus:bg-white"
             />
           </div>
           <select
@@ -103,20 +104,37 @@ export function HistoryView({
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-xs">
+        <table className="w-full min-w-[680px] border-collapse text-left text-xs">
           <thead>
-            <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-500 uppercase">
+            <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-600 uppercase">
               <th className="px-3 py-2.5">Sản phẩm / Nguồn</th>
               <th className="px-3 py-2.5">Sàn</th>
-              <th className="px-3 py-2.5 text-right">Review hợp lệ</th>
+              <th className="px-3 py-2.5 text-right">Đánh giá hợp lệ</th>
               <th className="px-3 py-2.5 text-right">Tiêu cực</th>
-              <th className="px-3 py-2.5 text-right">Điểm VOC</th>
+              <th className="px-3 py-2.5 text-right">Điểm sức khỏe</th>
               <th className="px-3 py-2.5">Lỗi #1</th>
               <th className="px-3 py-2.5 text-right">Thao tác</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filtered.map((item) => {
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-600">
+                  Không có báo cáo nào khớp bộ lọc hiện tại.{' '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery('');
+                      setPlatformFilter('all');
+                    }}
+                    className="cursor-pointer font-semibold text-[var(--color-primary)] underline"
+                  >
+                    Đặt lại bộ lọc
+                  </button>
+                </td>
+              </tr>
+            ) : (
+            filtered.map((item) => {
               const isCurrent = item.id === activeSessionId;
               const dateStr = new Date(item.savedAt).toLocaleString('vi-VN', {
                 day: '2-digit',
@@ -132,8 +150,8 @@ export function HistoryView({
                   }`}
                 >
                   <td className="max-w-[260px] px-3 py-3">
-                    <p className="truncate font-semibold text-slate-900">{item.productTitle}</p>
-                    <p className="font-mono-num text-[11px] text-slate-400">Lưu lúc {dateStr}</p>
+                    <p title={item.productTitle} className="truncate font-semibold text-slate-900">{item.productTitle}</p>
+                    <p className="font-mono-num text-[11px] text-slate-500">Lưu lúc {dateStr}</p>
                   </td>
                   <td className="px-3 py-3">
                     <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
@@ -142,7 +160,7 @@ export function HistoryView({
                   </td>
                   <td className="font-mono-num px-3 py-3 text-right font-semibold text-slate-800">
                     {item.result.kpis.valid_reviews}
-                    <span className="font-normal text-slate-400">
+                    <span className="font-normal text-slate-500">
                       /{item.result.kpis.total_reviews}
                     </span>
                   </td>
@@ -162,7 +180,7 @@ export function HistoryView({
                       {item.healthScore}/100
                     </span>
                   </td>
-                  <td className="max-w-[160px] truncate px-3 py-3 text-slate-700">
+                  <td title={item.result.kpis.top_pain_point} className="max-w-[160px] truncate px-3 py-3 text-slate-700">
                     {item.result.kpis.top_pain_point}
                   </td>
                   <td className="px-3 py-3 text-right">
@@ -173,29 +191,32 @@ export function HistoryView({
                         className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-[var(--color-primary)] hover:bg-blue-100"
                       >
                         <span>Mở</span>
-                        <ArrowUpRight className="h-3 w-3" />
+                        <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onCompareReport(item)}
                         title="Đưa vào so sánh đối thủ"
+                        aria-label={`So sánh ${item.productTitle}`}
                         className="inline-flex cursor-pointer items-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 hover:text-[var(--color-primary)]"
                       >
-                        <GitCompareArrows className="h-3.5 w-3.5" />
+                        <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onDeleteReport(item.id)}
                         title="Xóa khỏi lịch sử"
+                        aria-label={`Xóa báo cáo ${item.productTitle}`}
                         className="inline-flex cursor-pointer items-center rounded-md border border-slate-200 bg-white p-1.5 text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </td>
                 </tr>
               );
-            })}
+            })
+            )}
           </tbody>
         </table>
       </div>

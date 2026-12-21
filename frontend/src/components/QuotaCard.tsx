@@ -46,7 +46,7 @@ export function QuotaCard({ quota, failed, health, currentPlan = 'free', onUpgra
 
   return (
     <section
-      aria-label="Lượt Gemini còn lại"
+      aria-label="Lượt AI còn lại trong ngày"
       className="mx-3 mb-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5"
     >
       <div className="flex items-center justify-between gap-1">
@@ -58,22 +58,22 @@ export function QuotaCard({ quota, failed, health, currentPlan = 'free', onUpgra
           </span>
         </h2>
         <span className={`text-[11px] font-semibold ${fallback ? 'text-amber-800' : 'text-emerald-700'}`}>
-          {health ? (fallback ? 'Cơ bản' : 'Gemini') : ''}
+          {health ? (fallback ? 'Tiêu chuẩn' : 'AI Sẵn sàng') : ''}
         </span>
       </div>
 
       <div aria-live="polite" aria-atomic="true">
         {quota ? (
           <>
-            <QuotaRow name="Phân tích review" value={quota.analysis} />
-            <QuotaRow name="Vision + viết lại mô tả" value={quota.tools} />
+            <QuotaRow name="Phân tích đánh giá" value={quota.analysis} />
+            <QuotaRow name="Soi ảnh & viết mô tả" value={quota.tools} />
             {(noAnalysis || noTools) && (
               <p className="mt-1.5 text-[11px] font-medium text-amber-800">
                 {noAnalysis && noTools
-                  ? 'Đã dùng hết lượt Gemini hôm nay.'
+                  ? 'Đã dùng hết lượt AI hôm nay.'
                   : noAnalysis
-                    ? 'Phân tích review đã hết lượt Gemini.'
-                    : 'Vision & viết lại đã hết lượt Gemini.'}
+                    ? 'Phân tích đánh giá đã hết lượt AI.'
+                    : 'Soi ảnh & viết mô tả đã hết lượt AI.'}
               </p>
             )}
             <div className="mt-2 flex items-center justify-between gap-2">

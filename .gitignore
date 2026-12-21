@@ -26,4 +26,5 @@ backend/data/
 *.db
 *.sqlite*
 *.zip
+!frontend/public/reviewpulse-extension.zip
 backend/.pytest_cache/

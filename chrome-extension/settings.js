@@ -23,6 +23,13 @@ function normalizeBaseUrl(value, fallback) {
   return url.origin;
 }
 
+async function getShopSession() {
+  const { auth } = await chrome.storage.session.get('auth');
+  if (auth) return auth;
+  const { rememberedAuth } = await chrome.storage.local.get('rememberedAuth');
+  return rememberedAuth || null;
+}
+
 function backendPermission(backendUrl) {
   return { origins: [`${backendUrl}/*`] };
 }

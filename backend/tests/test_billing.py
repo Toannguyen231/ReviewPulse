@@ -398,3 +398,111 @@ def test_runtime_system_controls_banner_crm_notes_and_14d_series(client, owner):
     assert len(listed) == 1 and listed[0]["admin_note"] == secret_note
     assert secret_note not in client.get("/api/auth/me").text
     assert secret_note not in owner.get(AUDIT).text
+
+
+def test_admin_full_shop_account_management(client, owner):
+    # Non-admin cannot access any new admin user endpoints
+    assert client.post(USERS, json={
+        "email": "nope@example.com", "password": "strong-password-1234",
+    }).status_code == 403
+
+    # 1. Admin creates a new Pro shop directly (bypassing OTP)
+    created = owner.post(USERS, json={
+        "email": "created.shop@example.com",
+        "password": "initial-password-1234",
+        "plan": "pro",
+        "duration_days": 14,
+        "admin_note": "Created by owner",
+    })
+    assert created.status_code == 201
+    new_user = created.json()
+    uid = new_user["id"]
+    assert new_user["email"] == "created.shop@example.com"
+    assert new_user["plan"] == "pro" and new_user["plan_expires_at"] > 0
+
+    # Duplicate email returns 409
+    assert owner.post(USERS, json={
+        "email": "created.shop@example.com", "password": "another-password-1234",
+    }).status_code == 409
+
+    # Created shop can log in and save an analysis report
+    login = client.post("/api/auth/login", json={
+        "email": "created.shop@example.com", "password": "initial-password-1234",
+    })
+    assert login.status_code == 200
+    shop_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    analyzed = client.post("/api/analyze/extension", headers=shop_headers, json={
+        "product_title": "Ao thun test admin",
+        "source_url": "https://shopee.vn/product/1/2",
+        "marketplace_rating": 4.8,
+        "marketplace_rating_count": "2,1k",
+        "reviews": [{"rating": 1, "comment": "Dong goi bi rach vo hop, vai mong hon mo ta."}],
+    })
+    assert analyzed.status_code == 200
+    assert analyzed.json()["marketplace_rating"] == 4.8
+    assert analyzed.json()["marketplace_rating_count"] == "2,1k"
+    session_id = analyzed.json()["session_id"]
+
+    # 2. Admin inspects full shop detail (reports, orders, active sessions)
+    detail = owner.get(f"{USERS}/{uid}/detail")
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["user"]["active_sessions"] >= 1
+    assert len(body["reports"]) == 1 and body["reports"][0]["session_id"] == session_id
+
+    # 3. Admin deletes a specific report belonging to the shop
+    assert owner.delete(f"{USERS}/{uid}/reports/{session_id}").status_code == 200
+    assert len(owner.get(f"{USERS}/{uid}/detail").json()["reports"]) == 0
+
+    # 4. Admin force-revokes sessions -> old token immediately stops working
+    revoked = owner.post(f"{USERS}/{uid}/revoke-sessions")
+    assert revoked.status_code == 200 and revoked.json()["revoked_sessions"] >= 1
+    assert client.get("/api/auth/me", headers=shop_headers).status_code == 401
+
+    # 5. Admin resets shop password -> old password fails, new password works
+    reset = owner.post(f"{USERS}/{uid}/reset-password", json={"new_password": "brand-new-pass-9876"})
+    assert reset.status_code == 200
+    assert client.post("/api/auth/login", json={
+        "email": "created.shop@example.com", "password": "initial-password-1234",
+    }).status_code == 401
+    assert client.post("/api/auth/login", json={
+        "email": "created.shop@example.com", "password": "brand-new-pass-9876",
+    }).status_code == 200
+
+    # 6. Admin cannot delete self or a shop with approved paid orders
+    owner_id = owner.get("/api/auth/me").json()["id"]
+    assert owner.delete(f"{USERS}/{owner_id}").status_code == 409
+
+    # Shop without approved orders CAN be deleted permanently
+    assert owner.delete(f"{USERS}/{uid}").status_code == 200
+    assert owner.get(f"{USERS}/{uid}/detail").status_code == 404
+
+    # Shop with approved order is protected (returns 409) to preserve accounting records
+    owner.post(SETTINGS_URL, json=SETTINGS).raise_for_status()
+    paid_order = client.post(ORDERS, json=PRO)
+    assert paid_order.status_code == 201
+    code = paid_order.json()["order_code"]
+    assert owner.post(f"{RECONCILE}/{code}", json={
+        "action": "approve", "confirmed_amount_vnd": 149000, "transaction_ref": "ACC-KEEP-01",
+    }).status_code == 200
+    paid_uid = client.get("/api/auth/me").json()["id"]
+    assert owner.delete(f"{USERS}/{paid_uid}").status_code == 409
+
+    # 7. Admin detail view MUST succeed (HTTP 200) for a shop with approved billing orders and expose transaction_ref
+    paid_detail = owner.get(f"{USERS}/{paid_uid}/detail")
+    assert paid_detail.status_code == 200
+    paid_orders = paid_detail.json()["orders"]
+    assert len(paid_orders) == 1 and paid_orders[0]["transaction_ref"] == "ACC-KEEP-01"
+
+    # 8. Extending a paid Pro shop with a same-plan giftcode preserves MRR; Business giftcode cannot wipe paid Pro
+    assert owner.post("/api/admin/promos", json={
+        "code": "EXTPRO7", "kind": "gift_plan", "target_plan": "pro", "duration_days": 7, "max_uses": 5,
+    }).status_code == 201
+    assert owner.post("/api/admin/promos", json={
+        "code": "SHORTBIZ3", "kind": "gift_plan", "target_plan": "business", "duration_days": 3, "max_uses": 5,
+    }).status_code == 201
+    assert client.post("/api/billing/redeem-code", json={"code": "SHORTBIZ3"}).status_code == 409
+    assert client.post("/api/billing/redeem-code", json={"code": "EXTPRO7"}).status_code == 200
+    stats_after_bonus = owner.get(OVERVIEW).json()
+    assert stats_after_bonus["active_paid_users"] == 1
+    assert stats_after_bonus["estimated_mrr_vnd"] == 149000

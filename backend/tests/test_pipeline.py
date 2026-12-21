@@ -288,3 +288,52 @@ def test_vision_analyze_and_alert_simulation(client: TestClient) -> None:
     assert after_cfg.status_code == 200
     assert len(after_cfg.json()["logs"]) >= 1
     assert after_cfg.json()["logs"][0]["status"] == "simulated"
+
+
+def test_security_hardening_ssrf_headers_and_cleaner_accuracy(client: TestClient) -> None:
+    from app.alerts import _validate_safe_webhook_url
+    from app.cleaner import _find_column, _safe_rating, RATING_ALIASES, parse_raw_text
+
+    # 1. API security headers present
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.headers.get("x-frame-options") == "DENY"
+    assert health.headers.get("x-content-type-options") == "nosniff"
+    assert health.headers.get("content-security-policy") == "default-src 'none'; frame-ancestors 'none'"
+
+    # 2. SSRF blocks CGNAT, IPv4-mapped IPv6, custom ports, and URL credentials
+    for bad_url in (
+        "https://100.64.0.1/hook",
+        "https://[::ffff:100.64.0.1]/hook",
+        "https://127.0.0.1/hook",
+        "https://user:pass@example.com/hook",
+        "https://example.com:8443/hook",
+        "http://example.com/hook",
+    ):
+        ok, _ = _validate_safe_webhook_url(bad_url)
+        assert ok is False, f"Expected SSRF rejection for {bad_url}"
+
+    # 3. Telegram path-injection token rejected on save
+    bad_tg = client.post("/api/alerts/config", json={
+        "enabled": True,
+        "channel": "telegram",
+        "telegram_bot_token": "123456:abc/../../getMe?x=1",
+        "telegram_chat_id": "99887766",
+    })
+    assert bad_tg.status_code == 400
+
+    # 4. Strict rating parsing & false-positive spam prevention
+    assert _safe_rating("0.5") is None
+    assert _safe_rating("10") is None
+    assert _safe_rating("4.8") == 5
+    assert _safe_rating("2 sao") == 2
+    assert parse_raw_text("[0 sao] Sản phẩm tệ quá")[0]["rating"] is None
+    assert _find_column(["địa điểm", "bình luận"], RATING_ALIASES) is None
+
+    valid, spam = filter_spam_reviews([
+        {"review_id": "FP1", "rating": 2, "comment": "Đánh giá nhận xét: áo bị bung chỉ ở vai khá nhiều"},
+        {"review_id": "FP2", "rating": 2, "comment": "Giao chậm....."},
+        {"review_id": "FP3", "rating": 1, "comment": "Chưa mặc thử nhưng đường may bung hết chỉ, vải mỏng tang"},
+    ])
+    assert [r["review_id"] for r in valid] == ["FP1", "FP2", "FP3"]
+    assert spam == []

@@ -71,6 +71,19 @@ def _validate_password_policy(password: str) -> None:
         )
 
 
+def validate_and_normalize_email(raw_email: str) -> str:
+    try:
+        return str(_email_adapter.validate_python(raw_email.strip())).casefold()
+    except ValidationError as exc:
+        raise HTTPException(422, "Địa chỉ email không hợp lệ.") from exc
+
+
+def hash_password_checked(password: str) -> str:
+    _validate_password_policy(password)
+    with _hash_slots:
+        return _hasher.hash(password)
+
+
 def verify_google_id_token(credential: str, client_id: str) -> dict[str, object]:
     """Cryptographically verify a Google Identity Services ID token against GOOGLE_CLIENT_ID."""
     from google.auth.transport import requests as google_requests
@@ -88,6 +101,7 @@ class Credentials(BaseModel):
     email: EmailStr
     password: SecretStr
     for_extension: bool = False
+    remember_device: bool = False
 
 
 class RegisterCredentials(BaseModel):
@@ -130,6 +144,7 @@ class ExtensionPairCodeResponse(BaseModel):
 class ExtensionExchangeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: SecretStr
+    remember_device: bool = False
 
 
 class AuthProvidersResponse(BaseModel):
@@ -163,7 +178,7 @@ class TokenResponse(BaseModel):
 
 
 def _issue_token_for_user(
-    user: dict[str, object], *, extension: bool = False, signed_in: bool = False,
+    user: dict[str, object], *, extension: bool = False, signed_in: bool = False, remember_device: bool = False,
 ) -> TokenResponse:
     user_id = str(user["id"])
     email = str(user["email"])
@@ -177,7 +192,7 @@ def _issue_token_for_user(
     plan_expires_at = int(user.get("plan_expires_at") or 0)
 
     now = int(time.time())
-    expires_at = now + TOKEN_LIFETIME
+    expires_at = now + (7 * 86400 if extension and remember_device else TOKEN_LIFETIME)
     jti = secrets.token_urlsafe(24)
     token = jwt.encode(
         {
@@ -321,11 +336,12 @@ def send_otp(data: SendOtpInput, background_tasks: BackgroundTasks) -> SendOtpRe
     if not is_email_delivery_enabled():
         raise HTTPException(503, "Dịch vụ gửi mã qua email chưa sẵn sàng.")
 
-    # Per-address throttling supplements the IP limit, including requests for unknown emails.
+    # Separate per-address OTP scopes by purpose so register requests cannot block password resets.
     now = int(time.time())
     end = now - now % 3600 + 3600
-    subject = _hash_verification_code("otp_mail", email)
-    if not storage.reserve_usage("otp_mail", subject, now, end, 5):
+    otp_scope = f"otp_mail:{data.purpose}"
+    subject = _hash_verification_code(otp_scope, email)
+    if not storage.reserve_usage(otp_scope, subject, now, end, 5):
         raise HTTPException(429, "Đã đạt giới hạn gửi thư. Vui lòng thử lại sau.",
                             headers={"Retry-After": str(end - now)})
     user = storage.find_user(email)
@@ -375,7 +391,17 @@ def register(data: RegisterCredentials) -> TokenResponse:
 
 @router.post("/login")
 def login(data: Credentials) -> TokenResponse:
-    user = storage.find_user(data.email.casefold())
+    email_key = data.email.casefold()
+    now = int(time.time())
+    window_end = now - now % 300 + 300
+    email_subject = _hash_verification_code("login_email", email_key)
+    if not storage.reserve_usage("login_email", email_subject, now, window_end, 15):
+        raise HTTPException(
+            429,
+            "Tài khoản này đang thử đăng nhập quá nhiều lần. Vui lòng thử lại sau ít phút.",
+            headers={"Retry-After": str(window_end - now)},
+        )
+    user = storage.find_user(email_key)
     password = data.password.get_secret_value()
     invalid = HTTPException(401, "Email hoặc mật khẩu không đúng.")
     if len(password) > 128:
@@ -394,7 +420,7 @@ def login(data: Credentials) -> TokenResponse:
         raise invalid
     if not user.get("is_active", True):
         raise HTTPException(403, "Tài khoản này đã bị tạm khóa. Vui lòng liên hệ Quản trị viên.")
-    return _issue_token_for_user(user, extension=data.for_extension, signed_in=True)
+    return _issue_token_for_user(user, extension=data.for_extension, signed_in=True, remember_device=data.remember_device)
 
 
 @router.post("/google", response_model=TokenResponse)
@@ -403,7 +429,7 @@ def google_login(data: GoogleLoginInput) -> TokenResponse:
     if not client_id:
         raise HTTPException(
             503,
-            "Máy chủ chưa cấu hình GOOGLE_CLIENT_ID cho tính năng Đăng nhập bằng Google.",
+            "Tính năng đăng nhập bằng Google hiện chưa khả dụng.",
         )
     raw_token = data.credential.get_secret_value().strip()
     if not raw_token or len(raw_token) > 16384:
@@ -501,7 +527,7 @@ def exchange_extension_pair_code(data: ExtensionExchangeInput) -> TokenResponse:
     user = storage.consume_extension_pair_code(code_hash)
     if not user:
         raise HTTPException(401, "Mã kết nối Extension không đúng, đã dùng hoặc đã hết hạn.")
-    return _issue_token_for_user(user, extension=True)
+    return _issue_token_for_user(user, extension=True, remember_device=data.remember_device)
 
 
 @router.get("/me", response_model=Shop)

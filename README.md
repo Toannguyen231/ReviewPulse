@@ -31,7 +31,7 @@ Toàn bộ luồng AI và thống kê đều tuân thủ nguyên tắc tách b�
 5. **Tối ưu mô tả & CSKH (AI Listing Rewriter)**: Chấm điểm mô tả trước/sau, chỉ ra điểm yếu, tạo tiêu đề SEO, 5 gạch đầu dòng chốt đơn, toàn bộ mô tả copy 1-click, 3 cặp FAQ và bộ kịch bản trả lời đánh giá 1–2 sao.
 6. **Cảnh báo Bot & DB (Telegram / Webhook)**: Lưu phiên phân tích, ngưỡng cảnh báo và nhật ký riêng theo tài khoản trong SQLite hoặc PostgreSQL; hỗ trợ gửi thật qua Telegram Bot / HTTPS Webhook hoặc chạy mô phỏng (`dry_run`).
 7. **Kho báo cáo đã lưu**: Tự đồng bộ lịch sử của shop với máy chủ (`GET /api/sessions`, `DELETE /api/sessions/{id}`), tìm kiếm tên sản phẩm, mở lại hoặc chuyển sang So sánh đối thủ.
-8. **Chrome Extension (v1.1, Manifest V3)**: Đăng nhập bằng Email/Mật khẩu hoặc **Mã kết nối 1 lần 8 ký tự** (hỗ trợ tài khoản Google, token phạm vi hẹp `scope=extension`), thanh gom nổi Shadow DOM và tự lật trang an toàn.
+8. **Chrome Extension (v2.2, Manifest V3)**: Đăng nhập bằng Email/Mật khẩu hoặc **Mã kết nối 1 lần 8 ký tự** (hỗ trợ tài khoản Google, token phạm vi hẹp `scope=extension`), thanh gom nổi Shadow DOM và tự lật trang an toàn.
 9. **Gói & Thanh toán (`BillingView` — dành cho chủ shop)**: Hiển thị gói hiện tại (`FREE` / `PRO` / `BUSINESS`), hạn mức ngày, chọn kỳ hạn 1–12 tháng, tạo mã đơn chuyển khoản duy nhất `RP...` và theo dõi trạng thái đối soát.
 10. **Quản trị hệ thống (`AdminConsoleView` — chỉ hiển thị cho `ADMIN_USER_ID`)**: Thống kê tổng shop, số shop trả phí, doanh thu đã đối soát, MRR ước tính, ngân sách gọi Gemini toàn hệ thống; đối soát duyệt/từ chối đơn chuyển khoản kèm mã giao dịch ngân hàng duy nhất; cấp/đổi gói, mở/khóa tài khoản, cấp lại quota ngày, cấu hình tài khoản ngân hàng & bảng giá và tra cứu nhật ký kiểm toán (`admin_audit`).
 
@@ -96,7 +96,7 @@ reviewpulse-vn/
 │           ├── AuthGate.tsx                # Đăng ký, đăng nhập và xác minh phiên
 │           ├── AlertsView.tsx              # Cấu hình Telegram/Webhook và nhật ký riêng
 │           ├── HistoryView.tsx             # Kho báo cáo đã lưu
-│           └── ExtensionGuideView.tsx      # Hướng dẫn cài đặt Chrome Extension v1.1
+│           └── ExtensionGuideView.tsx      # Hướng dẫn cài đặt Chrome Extension v2.2
 └── chrome-extension/
     ├── manifest.json               # Manifest V3
     ├── settings.js                 # Kiểm tra URL dùng chung cho popup và service worker
@@ -144,13 +144,15 @@ PORT=8000
 
 ---
 
-## 5. Cài đặt Chrome Extension (v1.1)
+## 5. Cài đặt Chrome Extension (v2.2)
 1. Mở `chrome://extensions` (hoặc `edge://extensions`), bật **Developer mode**.
 2. Nhấn **Load unpacked** và trỏ vào thư mục `reviewpulse-vn/chrome-extension`.
 3. Nhấn **Cấu hình** trong popup. Khi chạy local, giữ nguyên Backend URL `http://127.0.0.1:8000` và Frontend URL `http://localhost:5173`. Nếu đã cài bản cũ, bấm **Reload** trong trang quản lý tiện ích rồi tải lại trang sản phẩm.
 4. Khi thử với hai tên miền riêng, nhập hai URL HTTPS theo bảng ở mục 7. Bấm **Lưu cấu hình** và kiểm tra đúng tên miền Backend trước khi cấp quyền. Nếu từ chối, cấu hình cũ được giữ nguyên. Xóa cả hai ô rồi lưu để về localhost.
 5. Đăng ký tài khoản trên Dashboard rồi đăng nhập cùng tài khoản trong popup. Kiểm tra tên miền Backend trước khi nhập mật khẩu.
-6. Bấm **Mở trang sản phẩm mẫu**, gom một trang rồi chọn **Phân tích ngay**. Kiểm tra Dashboard mở đúng tên miền Frontend, có `?session=...` và hiển thị báo cáo vừa tạo. Nếu Backend đổi địa chỉ thì phải cập nhật cả popup và biến môi trường của frontend.
+6. Trên máy cá nhân, có thể chọn **Ghi nhớ ReviewPulse trên máy này trong 7 ngày** trước khi đăng nhập hoặc dán mã kết nối. Shopee dùng phiên đang mở trong cùng hồ sơ trình duyệt.
+7. Mở mục Đánh giá trên sản phẩm. **Phân tích nhanh** lấy đánh giá theo thứ tự đang hiển thị và dừng khi đủ số đánh giá riêng biệt theo gói, hoặc sớm hơn nếu đã đến cuối. **Gom toàn bộ** tiếp tục theo bộ lọc hiện tại đến khi nhận diện được trang cuối. Để gom từ đầu, mở trang 1. Một báo cáo từ tiện ích nhận tối đa 10.000 đánh giá và 6 MiB dữ liệu gửi lên.
+8. Mỗi trang được lưu trên thiết bị cùng vị trí và bộ lọc. Nếu gặp xác minh, tự hoàn tất trên sàn. Nếu đã đóng Chrome, mở lại cùng hồ sơ trình duyệt và đăng nhập cùng tài khoản ReviewPulse. Trong tiện ích chọn **Mở sản phẩm đang gom**, mở bộ lọc cũ rồi bấm **Tiếp tục** trên thanh gom. Khi xác định được vị trí cũ, tiện ích tiếp tục gom. Nếu giao diện sàn thay đổi hoặc chạm giới hạn, bạn có thể bấm **Phân tích ngay** để gửi giỏ hiện có. Nút **Xóa** bỏ giỏ đã lưu.
 
 ---
 
@@ -167,7 +169,7 @@ PORT=8000
   ```
 - Kiểm thử Chrome Extension (popup và service worker bằng API Chrome mô phỏng):
   ```powershell
-  node --test tests/extension.test.cjs
+  node --test tests/extension.test.cjs tests/page_guard.test.cjs
   ```
 
 ## 7. Cấu hình Giai đoạn 1
@@ -263,7 +265,7 @@ Các lượt được cấp lại lúc **00:00 theo giờ Việt Nam (UTC+7)**. 
 - Khi đã xác thực, gọi `GET /api/quota` để xem `analysis`, `tools` (mỗi nhóm có `limit`, `used`, `remaining`) và `resets_at`. Sidebar lấy lại dữ liệu sau mỗi thao tác AI, khi cửa sổ được chọn lại và khi sang ngày mới. Đổi thiết bị, đăng nhập lại hay xóa báo cáo đều giữ nguyên số lượt đã dùng.
 - Backend giữ một lượt ngay trước khi bắt đầu xử lý bằng Gemini. Bộ đếm được cập nhật có điều kiện trong một câu lệnh SQL để tránh trừ trùng lượt cuối. Một báo cáo có thể gọi Gemini nhiều lần để phân loại từng lô và tổng hợp, nhưng chỉ trừ một lượt. Nếu Gemini gặp lỗi sau khi đã giữ lượt, hệ thống vẫn tính lượt đó và trả kết quả dự phòng.
 - Thiếu key, hết lượt hoặc đầu vào vượt ngưỡng xử lý bằng Gemini thì dùng Demo Mock, không gọi Gemini và không trừ thêm lượt. Lỗi xác thực, dữ liệu bị từ chối và thao tác xem báo cáo cũng không trừ lượt ngày. Kết quả có `mode` và `mode_note`. Python vẫn lọc, đếm và chấm điểm.
-- Để giới hạn chi phí của một báo cáo, Gemini xử lý tối đa 10 lô, tương ứng 350 đánh giá hợp lệ. Ngưỡng văn bản là 120.000 ký tự cho mỗi yêu cầu, tính trên mã và nội dung đánh giá, dữ liệu mô tả dạng JSON hoặc tên ảnh và bình luận Vision. Vượt một trong hai ngưỡng, hệ thống xử lý toàn bộ bằng Demo Mock. Vision vẫn nhận tối đa 6 ảnh, mỗi ảnh tối đa 5 MB.
+- Python đếm và thống kê toàn bộ dữ liệu đã nhận. Gemini phân loại một mẫu từ các nhóm sao, tối đa 70 / 140 / 210 đánh giá hợp lệ lần lượt cho Free / Pro / Business, đồng thời chịu giới hạn ký tự và ngân sách ngày. Python phân loại phần còn lại bằng quy tắc. Báo cáo ghi số đánh giá Gemini phân loại thành công và phạm vi giỏ đã gom. Khi hết lượt hoặc Gemini bị gián đoạn, hệ thống vẫn trả thống kê bằng Python.
 
 ### Giới hạn theo phút
 

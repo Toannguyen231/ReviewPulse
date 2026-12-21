@@ -33,10 +33,8 @@ export function OptimizerView({ result, onGoIngest }: OptimizerViewProps) {
   const [rewriteRes, setRewriteRes] = useState<ListingRewriteResponse | null>(null);
 
   useEffect(() => {
-    if (result?.product_title && !productTitle.trim()) {
-      setProductTitle(result.product_title);
-    }
-  }, [result?.product_title, productTitle]);
+    setProductTitle(result?.product_title || '');
+  }, [result?.session_id, result?.product_title]);
 
   const handleCopy = async (id: string, text: string) => {
     try {
@@ -98,10 +96,10 @@ export function OptimizerView({ result, onGoIngest }: OptimizerViewProps) {
             </span>
             <div>
               <h2 className="text-sm font-bold text-slate-900 sm:text-base">
-                AI Listing Rewriter — Chấm điểm &amp; Viết lại Trang Sản Phẩm
+                Chấm điểm &amp; Viết lại Mô tả Trang Sản Phẩm chuẩn SEO
               </h2>
               <p className="mt-0.5 text-xs text-slate-600">
-                Python chấm điểm chất lượng mô tả trước/sau; Gemini AI đối chiếu Top 3 lỗi khách hay chê &amp; điểm khách khen để viết lại tiêu đề SEO, 5 gạch đầu dòng bán hàng và FAQ chốt đơn.
+                Hệ thống tự chấm điểm chất lượng mô tả trước/sau; Trợ lý AI đối chiếu Top 3 lỗi khách hay chê &amp; điểm khách khen để viết lại tiêu đề SEO, gạch đầu dòng bán hàng và FAQ chốt đơn.
               </p>
             </div>
           </div>

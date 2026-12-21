@@ -22,7 +22,7 @@ export function ActionPlanSection({ result }: ActionPlanSectionProps) {
             Điểm Yếu Đối Thủ &amp; Đề Xuất Hành Động
           </h2>
           <p className="mt-0.5 text-xs text-[var(--color-text-muted)] sm:text-sm">
-            Tổng hợp trực tiếp từ số liệu Python đã đếm và câu chữ thực tế của khách hàng.
+            Tổng hợp trực tiếp từ số liệu thống kê thực tế và câu chữ nguyên văn của khách hàng.
           </p>
         </div>
 

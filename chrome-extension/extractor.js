@@ -59,6 +59,136 @@
     return cleanText(document.title).slice(0, 140);
   }
 
+  function parseRatingNumber(raw) {
+    if (raw === null || raw === undefined) return null;
+    const m = String(raw).trim().replace(',', '.').match(/([1-5](?:\.\d{1,2})?)/);
+    if (!m) return null;
+    const val = parseFloat(m[1]);
+    if (!Number.isFinite(val) || val < 0.5 || val > 5.0) return null;
+    return Math.round(val * 100) / 100;
+  }
+
+  function formatRatingCount(raw) {
+    if (raw === null || raw === undefined) return '';
+    const txt = cleanText(String(raw)).replace(/đánh\s*giá/gi, '').trim();
+    if (!txt) return '';
+    if (/^\d+$/.test(txt)) {
+      const n = parseInt(txt, 10);
+      if (n <= 0) return '';
+      if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '').replace('.', ',')}k`;
+      return String(n);
+    }
+    const m = txt.match(/[\d.,]+\s*[kKmM]?/);
+    return m ? cleanText(m[0]).slice(0, 40) : '';
+  }
+
+  function extractMarketplaceMeta() {
+    let rating = null;
+    let count = '';
+
+    // 1. Shopee / Lazada / Tiki review overview & product header DOM selectors
+    const scoreSelectors = [
+      '.product-rating-overview__rating-score',
+      '[class*="product-rating-overview"] [class*="rating-score"]',
+      '.mod-reviews .score-average',
+      '[data-rp-marketplace-rating]',
+      '[class*="pdp-review-summary"] [class*="rating"]',
+    ];
+    for (const sel of scoreSelectors) {
+      const node = document.querySelector(sel);
+      if (node && isVisible(node)) {
+        const parsed = parseRatingNumber(node.textContent);
+        if (parsed !== null) {
+          rating = parsed;
+          break;
+        }
+      }
+    }
+
+    // Look for "4.6 trên 5" or "4.9 / 5" in visible rating summary blocks
+    if (rating === null) {
+      const overviewBlocks = document.querySelectorAll(
+        '.product-rating-overview, [class*="rating-overview"], [class*="review-summary"], [class*="product-briefing"]',
+      );
+      for (const block of overviewBlocks) {
+        if (!isVisible(block)) continue;
+        const txt = cleanText(block.textContent);
+        const m = txt.match(/\b([1-5](?:[.,]\d{1,2})?)\s*(?:trên\s*5|\/\s*5)\b/i);
+        if (m) {
+          rating = parseRatingNumber(m[1]);
+          if (rating !== null) break;
+        }
+      }
+    }
+
+    // Count from Shopee / marketplace header (e.g. "19,9k Đánh Giá", "1.234 đánh giá")
+    const countNodes = document.querySelectorAll(
+      '[data-rp-marketplace-count], [class*="product-briefing"] button, [class*="product-briefing"] a, [class*="product-briefing"] div, [class*="review-summary"], .mod-reviews .count',
+    );
+    for (const node of countNodes) {
+      if (!isVisible(node)) continue;
+      const txt = cleanText(node.textContent);
+      if (txt.length > 80) continue;
+      const m = txt.match(/([\d.,]+\s*[kKmM]?)\s*đánh\s*giá\b/i);
+      if (m) {
+        count = formatRatingCount(m[1]);
+        if (count) break;
+      }
+    }
+
+    // 2. Microdata [itemprop="aggregateRating"]
+    if (rating === null || !count) {
+      const agg = document.querySelector('[itemprop="aggregateRating"]');
+      if (agg) {
+        if (rating === null) {
+          const rv = agg.querySelector('[itemprop="ratingValue"]');
+          rating = parseRatingNumber(rv?.getAttribute('content') || rv?.textContent);
+        }
+        if (!count) {
+          const rc = agg.querySelector('[itemprop="ratingCount"], [itemprop="reviewCount"]');
+          count = formatRatingCount(rc?.getAttribute('content') || rc?.textContent);
+        }
+      }
+    }
+
+    // 3. JSON-LD structured data (application/ld+json)
+    if (rating === null || !count) {
+      const scripts = document.querySelectorAll('script[type="application/ld+json"]');
+      for (const s of scripts) {
+        try {
+          const parsed = JSON.parse(s.textContent || '');
+          const items = Array.isArray(parsed) ? parsed : [parsed];
+          for (const item of items) {
+            const agg = item?.aggregateRating;
+            if (!agg) continue;
+            if (rating === null) rating = parseRatingNumber(agg.ratingValue);
+            if (!count) count = formatRatingCount(agg.ratingCount ?? agg.reviewCount);
+            if (rating !== null && count) break;
+          }
+        } catch {
+          // Ignore malformed JSON-LD blocks
+        }
+        if (rating !== null && count) break;
+      }
+    }
+
+    // 4. Fallback header scan near "Đánh Giá" for rating number (e.g. "4.9 ... 19,9k Đánh Giá")
+    if (rating === null) {
+      const headerEl = document.querySelector('[class*="product-briefing"], main');
+      const txt = cleanText(headerEl?.textContent || '').slice(0, 1200);
+      const m = txt.match(/\b([1-5][.,]\d)\s+([\d.,]+\s*[kKmM]?)\s*đánh\s*giá/i);
+      if (m) {
+        rating = parseRatingNumber(m[1]);
+        if (!count) count = formatRatingCount(m[2]);
+      }
+    }
+
+    return {
+      marketplaceRating: rating,
+      marketplaceRatingCount: count,
+    };
+  }
+
   function extractRating(el) {
     const attrVal = el.getAttribute('data-rating') || el.getAttribute('data-star');
     if (attrVal) {
@@ -176,7 +306,10 @@
       variant = vm ? cleanText(vm[1]) : '';
     }
 
+    const identified = card.closest('[data-cmtid], [data-review-id], [data-rating-id]');
+    const reviewId = identified?.getAttribute('data-cmtid') || identified?.getAttribute('data-review-id') || identified?.getAttribute('data-rating-id');
     return {
+      review_id: reviewId || undefined,
       rating: extractRating(card),
       author: authorEl ? cleanText(authorEl.textContent) : '',
       created_at: createdAt,
@@ -226,7 +359,7 @@
     for (const card of cards) {
       const parsed = parseCard(card);
       if (!parsed || !parsed.comment) continue;
-      const key = `${parsed.author}|${parsed.comment.toLowerCase()}`;
+      const key = reviewPulseReviewKey(parsed);
       if (seen.has(key)) continue;
       seen.add(key);
       reviews.push(parsed);
@@ -234,38 +367,14 @@
     return reviews;
   }
 
-  function extractHeuristic() {
-    const headingNodes = Array.from(document.querySelectorAll('h1, h2, h3, h4, section > div'));
-    const anchor = headingNodes.find(
-      (n) =>
-        /(đánh giá|nhận xét|bình luận|reviews)/i.test(cleanText(n.textContent)) &&
-        cleanText(n.textContent).length < 80,
-    );
-    const root = (anchor && anchor.closest('section, main, article, div')) || document.body;
-    const candidates = root.querySelectorAll('p, article, li');
-    const reviews = [];
-    const seen = new Set();
-    for (const node of candidates) {
-      if (!isVisible(node)) continue;
-      const txt = cleanText(node.textContent);
-      if (txt.length < 15 || txt.length > 800) continue;
-      if (NOISE_PATTERNS.some((re) => re.test(txt))) continue;
-      const key = txt.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      reviews.push({
-        rating: null,
-        author: '',
-        created_at: '',
-        variant: '',
-        comment: txt,
-      });
-      if (reviews.length >= 60) break;
-    }
-    return reviews;
-  }
-
   function extractPageReviews(options = {}) {
+    if (!globalThis.reviewPulseProductPage?.(window.location.href)) {
+      throw new Error('Trang hiện tại không phải trang chi tiết sản phẩm được hỗ trợ.');
+    }
+    if (reviewPulseVerificationVisible()) {
+      return { sourceUrl: window.location.href, reviews: [], blocked: true };
+    }
+    const marketMeta = extractMarketplaceMeta();
     const ignoreSelection = Boolean(options && options.ignoreSelection);
     if (!ignoreSelection) {
       const selectionReviews = extractFromSelection();
@@ -273,6 +382,7 @@
         return {
           productTitle: getProductTitle(),
           sourceUrl: window.location.href,
+          ...marketMeta,
           extractionMode: 'selection',
           reviews: selectionReviews,
         };
@@ -284,17 +394,18 @@
       return {
         productTitle: getProductTitle(),
         sourceUrl: window.location.href,
+        ...marketMeta,
         extractionMode: 'structured',
         reviews: structuredReviews,
       };
     }
 
-    const heuristicReviews = extractHeuristic();
     return {
       productTitle: getProductTitle(),
       sourceUrl: window.location.href,
-      extractionMode: 'heuristic',
-      reviews: heuristicReviews,
+      ...marketMeta,
+      extractionMode: 'structured',
+      reviews: [],
     };
   }
 

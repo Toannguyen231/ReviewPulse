@@ -3,15 +3,45 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from collections import Counter
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 
 from .schemas import AlertLogItem, AnalysisResult
 from .storage import add_alert_log
+
+_TELEGRAM_TOKEN_RE = re.compile(r"^[A-Za-z0-9:_-]{8,120}$")
+_TELEGRAM_CHAT_ID_RE = re.compile(r"^[A-Za-z0-9@_-]{1,64}$")
+
+
+def is_valid_telegram_token(token: str) -> bool:
+    return bool(_TELEGRAM_TOKEN_RE.fullmatch(token.strip()))
+
+
+def is_valid_telegram_chat_id(chat_id: str) -> bool:
+    return bool(_TELEGRAM_CHAT_ID_RE.fullmatch(chat_id.strip()))
+
+
+def _is_public_global_ip(raw_ip: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(raw_ip)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_reserved
+        and not ip.is_multicast
+        and not ip.is_unspecified
+    )
 
 
 def _find_top_risk_variant(result: AnalysisResult) -> tuple[str, int, int] | None:
@@ -67,37 +97,65 @@ def format_alert_digest(result: AnalysisResult) -> str:
     return "\n".join(lines)
 
 
-def _validate_safe_webhook_url(raw_url: str) -> tuple[bool, str]:
+def _resolve_safe_webhook_target(raw_url: str) -> tuple[bool, str, str, str]:
+    """Validate webhook URL against SSRF (including CGNAT/IPv4-mapped/ports) and return pinned IP."""
     url = (raw_url or "").strip()
     if not url:
-        return False, "Chưa nhập Webhook URL."
+        return False, "Chưa nhập địa chỉ kết nối nhận cảnh báo.", "", ""
+    if len(url) > 512 or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return False, "Địa chỉ Webhook URL không hợp lệ.", "", ""
     parsed = urlparse(url)
     if parsed.scheme.lower() != "https":
-        return False, "Webhook URL bắt buộc sử dụng giao thức HTTPS để đảm bảo an toàn."
-    hostname = (parsed.hostname or "").strip().lower()
-    if not hostname or hostname in ("localhost", "localhost.localdomain"):
-        return False, "Không cho phép gửi webhook tới địa chỉ localhost / nội bộ."
+        return False, "Webhook URL bắt buộc sử dụng giao thức HTTPS để đảm bảo an toàn.", "", ""
+    if parsed.username or parsed.password:
+        return False, "Webhook URL không được chứa thông tin xác thực trong đường dẫn.", "", ""
+    if parsed.port not in (None, 443):
+        return False, "Webhook URL chỉ hỗ trợ cổng HTTPS tiêu chuẩn (443).", "", ""
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname or hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
+        return False, "Không cho phép gửi cảnh báo tới địa chỉ nội bộ.", "", ""
+
     try:
-        ip = ipaddress.ip_address(hostname)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return False, "Không cho phép gửi webhook tới dải IP nội bộ."
+        ipaddress.ip_address(hostname)
+        if not _is_public_global_ip(hostname):
+            return False, "Không cho phép gửi cảnh báo tới dải IP nội bộ hoặc không công khai.", "", ""
+        return True, "", hostname, hostname
     except ValueError:
-        # Domain name — check resolved IP addresses to prevent basic SSRF
         try:
             infos = socket.getaddrinfo(hostname, 443, proto=socket.IPPROTO_TCP)
-            for info in infos:
-                resolved = ipaddress.ip_address(info[4][0])
-                if (
-                    resolved.is_private
-                    or resolved.is_loopback
-                    or resolved.is_link_local
-                    or resolved.is_reserved
-                    or resolved.is_multicast
-                ):
-                    return False, "Tên miền webhook trỏ về địa chỉ IP nội bộ không được phép."
         except socket.gaierror:
-            return False, "Không thể phân giải tên miền Webhook URL."
-    return True, ""
+            return False, "Không thể phân giải tên miền Webhook URL.", "", ""
+        if not infos:
+            return False, "Không tìm thấy địa chỉ máy chủ cho Webhook URL.", "", ""
+        pinned_ip = ""
+        for info in infos:
+            candidate = str(info[4][0])
+            if not _is_public_global_ip(candidate):
+                return False, "Tên miền webhook trỏ về địa chỉ IP nội bộ không được phép.", "", ""
+            if not pinned_ip:
+                pinned_ip = candidate
+        return True, "", pinned_ip, hostname
+
+
+def _validate_safe_webhook_url(raw_url: str) -> tuple[bool, str]:
+    ok, err, _, _ = _resolve_safe_webhook_target(raw_url)
+    return ok, err
+
+
+def _post_pinned_webhook(webhook_url: str, pinned_ip: str, hostname: str, payload: dict[str, Any]) -> httpx.Response:
+    """Connect directly to the validated IP with TLS SNI & Host header to prevent DNS rebinding."""
+    parsed = urlparse(webhook_url)
+    ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+    pinned_url = urlunparse(("https", ip_host, parsed.path or "/", parsed.params, parsed.query, ""))
+    with httpx.Client(timeout=8.0, follow_redirects=False, trust_env=False) as client:
+        req = client.build_request(
+            "POST",
+            pinned_url,
+            json=payload,
+            headers={"Host": hostname},
+            extensions={"sni_hostname": hostname},
+        )
+        return client.send(req)
 
 
 def send_or_simulate_alert(
@@ -143,12 +201,23 @@ def send_or_simulate_alert(
                 "Chưa cấu hình đầy đủ Telegram Bot Token hoặc Chat ID nên hệ thống chỉ lưu bản mô phỏng.",
                 log,
             )
-        try:
-            resp = httpx.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id": chat_id, "text": digest},
-                timeout=8.0,
+        if not is_valid_telegram_token(token) or not is_valid_telegram_chat_id(chat_id):
+            detail = "Định dạng Telegram Bot Token hoặc Chat ID không hợp lệ."
+            log = add_alert_log(
+                user_id=user_id,
+                session_id=result.session_id,
+                product_title=title,
+                channel=channel,
+                status="failed",
+                summary_text=detail,
             )
+            return "failed", detail, log
+        try:
+            with httpx.Client(timeout=8.0, follow_redirects=False, trust_env=False) as client:
+                resp = client.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={"chat_id": chat_id, "text": digest},
+                )
             if resp.status_code == 200:
                 log = add_alert_log(
                     user_id=user_id,
@@ -183,7 +252,7 @@ def send_or_simulate_alert(
 
     # Webhook HTTPS channel
     webhook_url = str(settings.get("webhook_url", "")).strip()
-    is_safe, err_msg = _validate_safe_webhook_url(webhook_url)
+    is_safe, err_msg, pinned_ip, hostname = _resolve_safe_webhook_target(webhook_url)
     if not is_safe:
         log = add_alert_log(
             user_id=user_id,
@@ -196,10 +265,11 @@ def send_or_simulate_alert(
         return "failed", err_msg, log
 
     try:
-        resp = httpx.post(
+        resp = _post_pinned_webhook(
             webhook_url,
-            json={"text": digest, "content": digest},
-            timeout=8.0,
+            pinned_ip,
+            hostname,
+            {"text": digest, "content": digest},
         )
         if 200 <= resp.status_code < 300:
             log = add_alert_log(

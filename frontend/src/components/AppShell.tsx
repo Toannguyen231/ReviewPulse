@@ -1,5 +1,5 @@
+import { useEffect } from 'react';
 import {
-  Activity,
   BarChart3,
   BellRing,
   Camera,
@@ -83,14 +83,14 @@ export function Sidebar({
     },
     {
       id: 'vision',
-      label: 'Soi ảnh lỗi (Vision)',
-      description: 'Đọc ảnh review 1-2 sao',
+      label: 'Soi ảnh lỗi thực tế',
+      description: 'Đọc ảnh đánh giá 1-2 sao',
       icon: Camera,
     },
     {
       id: 'optimizer',
       label: 'Tối ưu mô tả & CSKH',
-      description: 'AI Rewrite & mẫu trả lời',
+      description: 'Viết lại mô tả & mẫu trả lời',
       icon: MessageSquareText,
     },
   ];
@@ -99,7 +99,7 @@ export function Sidebar({
     {
       id: 'alerts',
       label: 'Cảnh báo tự động',
-      description: 'Telegram / Webhook',
+      description: 'Báo qua Telegram khi nhiều sao xấu',
       icon: BellRing,
     },
     {
@@ -111,8 +111,8 @@ export function Sidebar({
     },
     {
       id: 'extension',
-      label: 'Chrome Extension',
-      description: 'Quét 1-click trên sàn',
+      label: 'Tiện ích Chrome',
+      description: 'Quét 1-click trên Shopee / TikTok',
       icon: Chrome,
     },
   ];
@@ -202,29 +202,41 @@ export function Sidebar({
     </div>
   );
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileOpen, onCloseMobile]);
+
   const sidebarContent = (
-    <div className="flex h-full flex-col overflow-y-auto bg-white">
+    <div className="flex h-full flex-col overflow-hidden bg-white">
       {/* Brand header */}
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
+      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
         <button
           type="button"
           onClick={() => handleSelect(isAdmin ? 'admin' : 'overview')}
-          className="flex min-w-0 cursor-pointer items-center gap-2.5 text-left"
+          className="flex min-w-0 cursor-pointer flex-col items-start text-left"
+          aria-label="ReviewPulse VN - Trang chủ"
         >
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary)] text-white shadow-sm">
-            <Activity className="h-5 w-5" strokeWidth={2.2} aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-base font-bold tracking-tight text-[var(--color-heading)]">
-                ReviewPulse
-              </span>
-              <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-[var(--color-primary)]">
-                VN
-              </span>
-            </div>
-            <p className="truncate text-[11px] text-slate-500">E-Commerce VOC Analytics</p>
-          </div>
+          <img
+            src="/logo-full.png"
+            alt="ReviewPulse VN"
+            className="h-8 w-auto max-w-[184px] object-contain"
+          />
+          <p className="mt-0.5 truncate pl-0.5 text-[10.5px] font-medium text-slate-500">
+            Phân tích Đánh giá TMĐT
+          </p>
         </button>
 
         <button
@@ -240,7 +252,7 @@ export function Sidebar({
       {/* Navigation groups */}
       <nav className="min-h-32 flex-1 space-y-3 overflow-y-auto px-3 py-3" aria-label="Điều hướng chính">
         {isAdmin && renderNavGroup('Điều hành Chủ hệ thống', ownerNav)}
-        {renderNavGroup('Phân tích VOC', mainNav)}
+        {renderNavGroup('Phân tích Đánh giá', mainNav)}
         {renderNavGroup('Dữ liệu & Công cụ', workspaceNav)}
       </nav>
 
@@ -269,10 +281,16 @@ export function Sidebar({
 
       {/* Mobile slide-over drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true">
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Thanh điều hướng chính"
+        >
           <div
             className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
             onClick={onCloseMobile}
+            aria-hidden="true"
           />
           <aside className="fixed inset-y-0 left-0 w-72 max-w-[85vw] shadow-xl">
             {sidebarContent}
@@ -300,21 +318,21 @@ export function Topbar({
 }: TopbarProps) {
   return (
     <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
+      <div className="flex items-center justify-between gap-2 px-4 py-3 sm:gap-3 sm:px-6">
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={onOpenMobileMenu}
             aria-label="Mở menu điều hướng"
-            className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
           >
-            <Menu className="h-5 w-5" />
+            <Menu className="h-5 w-5" aria-hidden="true" />
           </button>
           <div className="min-w-0">
             <h1 className="truncate text-base font-bold tracking-tight text-slate-900 sm:text-lg">
               {title}
             </h1>
-            <p className="truncate text-xs text-slate-500">{subtitle}</p>
+            <p className="hidden truncate text-xs text-slate-600 sm:block">{subtitle}</p>
           </div>
         </div>
 
@@ -322,10 +340,10 @@ export function Topbar({
           type="button"
           disabled={loading}
           onClick={onGoIngest}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-900 disabled:opacity-60 sm:text-sm"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-900 disabled:opacity-60 sm:px-3.5 sm:text-sm"
         >
           <UploadCloud className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>Nạp dữ liệu mới</span>
+          <span className="whitespace-nowrap">Nạp dữ liệu</span>
         </button>
       </div>
     </header>

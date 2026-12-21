@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from uuid import UUID
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 ISSUE_CATEGORIES: list[str] = [
     "Chất lượng sản phẩm",
@@ -21,6 +22,7 @@ SentimentKey = Literal["positive", "neutral", "negative"]
 
 
 class ClassifiedItem(BaseModel):
+    _missing_from_response: bool = PrivateAttr(default=False)
     review_id: str = Field(description="Mã review gốc (ví dụ: R001)")
     sentiment: SentimentKey = Field(
         description="Cảm xúc chính: positive, neutral hoặc negative"
@@ -47,23 +49,37 @@ class BatchClassificationOutput(BaseModel):
 
 class ActionRecommendation(BaseModel):
     priority: Literal["Cao", "Trung bình"]
-    area: str = Field(description="Hạng mục cần xử lý (vd: Sản phẩm, Đóng gói, Mô tả)")
-    title: str = Field(description="Tiêu đề hành động ngắn gọn")
-    concrete_action: str = Field(description="Việc cụ thể chủ shop cần làm ngay")
+    area: str = Field(description="Hạng mục cần xử lý (vd: Chất lượng sản phẩm, Đóng gói, Mô tả SEO, Phân loại/SKU, Quy trình CSKH)")
+    title: str = Field(description="Tiêu đề hành động rõ ràng, hướng tới kết quả cụ thể")
+    concrete_action: str = Field(
+        description=(
+            "Kế hoạch thực thi chi tiết (3-5 câu, tối thiểu ~60-120 từ): chỉ rõ nguyên nhân gốc rễ dựa trên dữ liệu, "
+            "từng bước chủ shop/kho/CSKH cần làm ngay, cách kiểm tra sau khi sửa và rủi ro nếu bỏ qua"
+        )
+    )
     copywriting_fix: str = Field(
-        description="Câu chữ gợi ý để sửa mô tả sản phẩm hoặc tin nhắn trả lời khách"
+        description=(
+            "Mẫu câu chữ đầy đủ, dùng được ngay để dán vào mô tả sản phẩm, ảnh bìa hoặc kịch bản trả lời đánh giá/tin nhắn khách "
+            "(2-4 câu tự nhiên, lịch sự, không tự bịa chính sách hoàn tiền/giảm giá/thời gian giao hàng cụ thể)"
+        )
     )
 
 
 class ActionReportOutput(BaseModel):
     top_weaknesses_summary: list[str] = Field(
-        description="3-5 điểm yếu nghiêm trọng nhất dựa trên thống kê thật"
+        description=(
+            "4-5 phân tích chuyên sâu về điểm yếu nghiêm trọng nhất dựa trên đúng số liệu thống kê thực tế "
+            "(mỗi ý 2-3 câu: nêu rõ số lượt & %, biểu hiện cụ thể kèm trích dẫn nguyên văn từ khách, và tác động tới tỷ lệ chuyển đổi/hoàn hàng)"
+        )
     )
     top_strengths_summary: list[str] = Field(
-        description="3-4 lý do chính khiến khách hài lòng / quyết định mua"
+        description=(
+            "4-5 phân tích chi tiết lý do khách khen/chốt đơn nhiều nhất dựa trên dữ liệu thật "
+            "(mỗi ý 2-3 câu: nêu số lượt & %, từ khóa/điểm mạnh thực tế khách nhắc lại, và cách khai thác điểm mạnh này vào ảnh bìa/quảng cáo)"
+        )
     )
     recommendations: list[ActionRecommendation] = Field(
-        description="3-5 đề xuất hành động cụ thể dựa trên số liệu đã đếm"
+        description="4-6 đề xuất hành động chuyên sâu, cụ thể, có thể triển khai ngay cho sản phẩm, đóng gói, mô tả và CSKH"
     )
 
 
@@ -122,10 +138,24 @@ class ExtensionReviewItem(BaseModel):
     comment: str
 
 
-class ExtensionAnalyzeRequest(BaseModel):
+MAX_EXTENSION_ROWS = 10_000
+
+
+class CollectionDetails(BaseModel):
+    collection_mode: Literal["quick", "all"] | None = None
+    collection_filter: str = Field(default="", max_length=500)
+    first_page: int | None = Field(default=None, ge=1)
+    last_page: int | None = Field(default=None, ge=1)
+    collection_finished: bool | None = None
+    marketplace_rating: float | None = Field(default=None, ge=0.0, le=5.0)
+    marketplace_rating_count: str = Field(default="", max_length=60)
+
+
+class ExtensionAnalyzeRequest(CollectionDetails):
+    collection_id: UUID | None = None
     product_title: str = Field(default="", max_length=500)
     source_url: str = Field(default="", max_length=2048)
-    reviews: list[ExtensionReviewItem] = Field(max_length=3000)
+    reviews: list[ExtensionReviewItem] = Field(max_length=MAX_EXTENSION_ROWS)
 
 
 class TrendPoint(BaseModel):
@@ -146,7 +176,9 @@ class TrendAnalysis(BaseModel):
     spike_alerts: list[str] = Field(default_factory=list)
 
 
-class AnalysisResult(BaseModel):
+class AnalysisResult(CollectionDetails):
+    gemini_reviews: int | None = None
+    rating_counts: dict[str, int] = Field(default_factory=dict)
     session_id: str = ""
     product_title: str = ""
     source_url: str = ""
@@ -184,19 +216,23 @@ class ListingFaqItem(BaseModel):
 
 class ListingRewriteLLMOutput(BaseModel):
     critique_points: list[str] = Field(
-        description="3-5 điểm yếu của mô tả hiện tại khiến khách hiểu nhầm hoặc đánh giá thấp"
+        description="4-6 phân tích chi tiết điểm yếu của mô tả hiện tại khiến khách hiểu nhầm, ngại chốt đơn hoặc đánh giá thấp (mỗi ý 2-3 câu rõ ràng)"
     )
     optimized_title: str = Field(
-        description="Tiêu đề chuẩn SEO sàn TMĐT ngắn gọn dưới 120 ký tự"
+        description="Tiêu đề chuẩn SEO sàn TMĐT đầy đủ từ khóa tìm kiếm chính, dưới 120 ký tự"
     )
     hook_bullets: list[str] = Field(
-        description="5 gạch đầu dòng bán hàng nổi bật giải quyết trực tiếp nỗi lo của khách"
+        description="5-6 gạch đầu dòng bán hàng thuyết phục (mỗi dòng 1-2 câu chi tiết) giải quyết trực tiếp nỗi lo và nhấn mạnh điểm mạnh thật"
     )
     full_description: str = Field(
-        description="Toàn bộ phần mô tả sản phẩm hoàn chỉnh sẵn sàng sao chép lên sàn"
+        description=(
+            "Toàn bộ phần mô tả sản phẩm hoàn chỉnh, trình bày mạch lạc nhiều phần rõ ràng (Tổng quan giá trị, "
+            "Thông số & chất liệu cần đối chiếu, Điểm nổi bật theo phản hồi thật, Lưu ý trước khi đặt hàng, Hướng dẫn bảo quản & hỗ trợ), "
+            "dài khoảng 250-450 từ, sẵn sàng sao chép lên sàn"
+        )
     )
     faq_items: list[ListingFaqItem] = Field(
-        description="3 cặp câu hỏi - trả lời thường gặp (FAQ) chốt đơn"
+        description="4-5 cặp câu hỏi - trả lời thường gặp (FAQ) chuyên sâu để gỡ bỏ rào cản trước khi mua"
     )
 
 
@@ -228,18 +264,20 @@ class VisionDefectFinding(BaseModel):
         description="Mức độ nghiêm trọng của lỗi nhìn thấy"
     )
     visual_evidence: str = Field(
-        description="Mô tả chi tiết bằng chứng trực quan quan sát được trên ảnh"
+        description="Mô tả chi tiết, khách quan từng dấu hiệu trực quan quan sát được trên ảnh (2-4 câu, chỉ nêu điều nhìn thấy rõ)"
     )
     suggested_fix: str = Field(
-        description="Đề xuất xử lý cụ thể cho kho, đóng gói hoặc xưởng sản xuất"
+        description="Đề xuất xử lý cụ thể, nhiều bước cho kho, quy trình QC, bao bì hoặc kịch bản phản hồi CSKH (2-4 câu)"
     )
     confidence_note: str = Field(
-        description="Ghi chú ngắn về độ rõ của ảnh hoặc giới hạn suy luận"
+        description="Ghi chú về độ nét/góc chụp của ảnh, phần đã xác minh được và phần cần kiểm tra thêm trên thực tế"
     )
 
 
 class VisionBatchOutput(BaseModel):
-    overall_verdict: str = Field(description="Kết luận tổng quan ngắn gọn về bộ ảnh review")
+    overall_verdict: str = Field(
+        description="Kết luận tổng quan chi tiết (3-5 câu) về tình trạng lỗi qua bộ ảnh, nhóm rủi ro chính và ưu tiên kiểm tra ngay"
+    )
     findings: list[VisionDefectFinding]
 
 
@@ -258,11 +296,11 @@ class VisionAnalyzeResponse(BaseModel):
 class AlertConfigInput(BaseModel):
     enabled: bool = False
     channel: Literal["telegram", "webhook"] = "telegram"
-    telegram_bot_token: str = ""
-    telegram_chat_id: str = ""
-    webhook_url: str = ""
-    negative_pct_threshold: float = 25.0
-    min_negative_reviews: int = 3
+    telegram_bot_token: str = Field(default="", max_length=150)
+    telegram_chat_id: str = Field(default="", max_length=32)
+    webhook_url: str = Field(default="", max_length=512)
+    negative_pct_threshold: float = Field(default=25.0, ge=0.0, le=100.0)
+    min_negative_reviews: int = Field(default=3, ge=1, le=500)
 
 
 class AlertLogItem(BaseModel):
@@ -416,6 +454,38 @@ class AdminUserItem(BaseModel):
     admin_note: str = ""
     analysis_used_today: int
     tools_used_today: int
+    has_google: bool = False
+    active_sessions: int = 0
+
+
+class AdminCreateUserInput(BillingInput):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=12, max_length=128)
+    plan: PlanId = "free"
+    duration_days: int = Field(default=30, ge=1, le=3650)
+    admin_note: str = Field(default="", max_length=300)
+
+
+class AdminResetPasswordInput(BillingInput):
+    new_password: str = Field(min_length=12, max_length=128)
+
+
+class AdminUserReportItem(BaseModel):
+    session_id: str
+    created_at: str
+    product_title: str
+    source_url: str = ""
+    mode: str
+    total_reviews: int
+    valid_reviews: int
+    negative_pct: float
+    top_pain_point: str
+
+
+class AdminUserDetailResponse(BaseModel):
+    user: AdminUserItem
+    reports: list[AdminUserReportItem] = Field(default_factory=list)
+    orders: list[AdminOrderItem] = Field(default_factory=list)
 
 
 class AdminUpdateUserInput(BillingInput):

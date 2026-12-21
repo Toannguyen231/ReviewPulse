@@ -52,6 +52,7 @@ class Allowance(BaseModel):
 
 
 class DailyQuota(BaseModel):
+    max_reviews: int
     gemini_available: bool
     plan: Literal["free", "pro", "business"] = "free"
     plan_expires_at: int = 0
@@ -123,6 +124,7 @@ def daily_quota(user_id: str) -> DailyQuota:
         return Allowance(limit=limit, used=used, remaining=max(0, limit - used))
 
     return DailyQuota(
+        max_reviews=caps["max_reviews"],
         gemini_available=is_ai_configured() and project_budget()["remaining"] > 0,
         plan=plan,
         plan_expires_at=expires_at,

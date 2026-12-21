@@ -1,6 +1,8 @@
-import { useDeferredValue, useMemo, useState } from 'react';
-import { FilterX, Search, ShieldAlert, Star } from 'lucide-react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, FilterX, Search, ShieldAlert, Star } from 'lucide-react';
 import type { EnrichedReview, FilteredSpamItem, SentimentKey } from '../types';
+
+const PAGE_SIZE = 25;
 
 interface EvidenceTableProps {
   reviews: EnrichedReview[];
@@ -52,7 +54,12 @@ export function EvidenceTable({
 }: EvidenceTableProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [starFilter, setStarFilter] = useState<'all' | '1-2' | '3' | '4-5'>('all');
+  const [page, setPage] = useState(1);
   const deferredSearch = useDeferredValue(searchQuery.trim().toLowerCase());
+
+  useEffect(() => {
+    setPage(1);
+  }, [activeView, selectedCategory, selectedSentiment, starFilter, deferredSearch, reviews]);
 
   const filteredReviews = useMemo(() => {
     return reviews.filter((r) => {
@@ -87,6 +94,18 @@ export function EvidenceTable({
       `${s.review_id} ${s.comment} ${s.reason}`.toLowerCase().includes(deferredSearch),
     );
   }, [filteredSpam, deferredSearch]);
+
+  const totalItems = activeView === 'valid' ? filteredReviews.length : filteredSpamList.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedReviews = useMemo(
+    () => filteredReviews.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredReviews, safePage],
+  );
+  const pagedSpam = useMemo(
+    () => filteredSpamList.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredSpamList, safePage],
+  );
 
   const hasActiveFilters =
     selectedCategory !== null ||
@@ -161,7 +180,7 @@ export function EvidenceTable({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Tìm từ khóa trong bình luận, nhãn lỗi..."
             aria-label="Tìm kiếm trong bảng đánh giá"
-            className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] py-2 pr-3 pl-9 text-sm text-[var(--color-body)] placeholder:text-slate-400 focus:border-[var(--color-primary)] focus:bg-white focus:outline-none"
+            className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] py-2 pr-3 pl-9 text-sm text-[var(--color-body)] placeholder:text-slate-500 focus:border-[var(--color-primary)] focus:bg-white focus-visible:ring-2 focus-visible:ring-blue-600/30"
           />
         </div>
 
@@ -261,7 +280,7 @@ export function EvidenceTable({
                   </td>
                 </tr>
               ) : (
-                filteredReviews.map((row) => {
+                pagedReviews.map((row) => {
                   const badge = SENTIMENT_BADGE[row.sentiment];
                   return (
                     <tr
@@ -271,7 +290,7 @@ export function EvidenceTable({
                       <td className="font-mono-num whitespace-nowrap px-3 py-3 text-xs font-semibold text-[var(--color-text-muted)]">
                         <div>{row.review_id}</div>
                         {row.created_at && (
-                          <div className="mt-0.5 font-normal text-slate-400">
+                          <div className="mt-0.5 font-normal text-slate-600">
                             {row.created_at}
                           </div>
                         )}
@@ -279,7 +298,10 @@ export function EvidenceTable({
                       <td className="whitespace-nowrap px-3 py-3">
                         <StarRating rating={row.rating} />
                         {row.variant && (
-                          <div className="mt-1 max-w-[140px] truncate text-xs text-[var(--color-text-muted)]">
+                          <div
+                            title={row.variant}
+                            className="mt-1 max-w-[140px] truncate text-xs text-[var(--color-text-muted)]"
+                          >
                             {row.variant}
                           </div>
                         )}
@@ -333,7 +355,7 @@ export function EvidenceTable({
               <tr className="border-b border-amber-200 bg-amber-50 text-xs font-semibold tracking-wide text-amber-950 uppercase">
                 <th className="px-3 py-2.5">Mã</th>
                 <th className="px-3 py-2.5">Số sao</th>
-                <th className="px-3 py-2.5">Lý do Python tự động lọc</th>
+                <th className="px-3 py-2.5">Lý do tự động lọc bỏ</th>
                 <th className="px-3 py-2.5">Nội dung gốc</th>
               </tr>
             </thead>
@@ -348,7 +370,7 @@ export function EvidenceTable({
                   </td>
                 </tr>
               ) : (
-                filteredSpamList.map((s, idx) => (
+                pagedSpam.map((s, idx) => (
                   <tr key={`${s.review_id}-${idx}`} className="hover:bg-amber-50/40">
                     <td className="font-mono-num whitespace-nowrap px-3 py-2.5 text-xs font-semibold text-[var(--color-text-muted)]">
                       {s.review_id}
@@ -373,9 +395,36 @@ export function EvidenceTable({
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-muted)]">
         <span>
           {activeView === 'valid'
-            ? `Đang hiển thị ${filteredReviews.length} / ${reviews.length} review hợp lệ`
-            : `Đang hiển thị ${filteredSpamList.length} / ${filteredSpam.length} bình luận rác đã tiết kiệm chi phí token`}
+            ? `Đang hiển thị ${pagedReviews.length} / ${filteredReviews.length} đánh giá hợp lệ (tổng ${reviews.length})`
+            : `Đang hiển thị ${pagedSpam.length} / ${filteredSpamList.length} bình luận rác đã tự động loại bỏ`}
         </span>
+        {totalPages > 1 && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              aria-label="Trang trước"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Trước</span>
+            </button>
+            <span className="font-mono-num px-2 font-semibold text-slate-700">
+              Trang {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              aria-label="Trang sau"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>Sau</span>
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );

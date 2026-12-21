@@ -200,3 +200,16 @@ def test_oauth_requires_verified_google_subject_and_no_implicit_link(client, mon
     assert attempt(email="legacy.owner@gmail.com", sub="attacker-sub-999").status_code == 403
     monkeypatch.delenv("SIGNUP_ALLOWED_EMAILS")
     assert attempt(email="legacy.owner@gmail.com", sub="attacker-sub-999").status_code == 409
+
+def test_remember_device_only_extends_revocable_extension_session(client):
+    before = int(time.time())
+    for extension in (False, True):
+        response = client.post("/api/auth/login", json={
+            **CREDENTIALS, "for_extension": extension, "remember_device": True,
+        })
+        headers = bearer(response)
+        lifetime = 7 * 86400 if extension else auth.TOKEN_LIFETIME
+        expiry = response.json()["expires_at"]
+        assert before + lifetime <= expiry <= int(time.time()) + lifetime
+        assert client.post("/api/auth/logout", headers=headers).status_code == 204
+        assert client.get("/api/auth/me", headers=headers).status_code == 401

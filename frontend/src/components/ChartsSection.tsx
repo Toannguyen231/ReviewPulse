@@ -56,7 +56,7 @@ export function ChartsSection({
               <span>Top nhóm vấn đề khách hàng phàn nàn</span>
             </h2>
             <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
-              Số lượng &amp; % do Python tự đếm từ review hợp lệ. Bấm vào cột để lọc bảng trích dẫn bên dưới.
+              Số lượng &amp; tỷ lệ % được hệ thống thống kê chính xác từ đánh giá hợp lệ. Bấm vào cột để lọc bảng trích dẫn bên dưới.
             </p>
           </div>
           {selectedCategory && (
@@ -81,7 +81,7 @@ export function ChartsSection({
               <BarChart
                 data={barData}
                 layout="vertical"
-                margin={{ top: 4, right: 78, left: 4, bottom: 4 }}
+                margin={{ top: 4, right: 64, left: 2, bottom: 4 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" horizontal={false} />
                 <XAxis
@@ -93,8 +93,9 @@ export function ChartsSection({
                 <YAxis
                   type="category"
                   dataKey="category"
-                  width={150}
-                  tick={{ fill: '#0f172a', fontSize: 12 }}
+                  width={126}
+                  tickFormatter={(v: string) => (v.length > 18 ? `${v.slice(0, 17)}…` : v)}
+                  tick={{ fill: '#0f172a', fontSize: 11.5 }}
                   axisLine={false}
                   tickLine={false}
                 />

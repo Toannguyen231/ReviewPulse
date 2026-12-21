@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowDownRight, ArrowUpRight, GitCompareArrows, Target, UploadCloud } from 'lucide-react';
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, GitCompareArrows, Target, UploadCloud } from 'lucide-react';
 import type { AnalysisResult } from '../types';
 import {
   computeHealthScore,
@@ -108,6 +108,26 @@ export function CompetitorCompareView({
   const opportunities = chartData.filter((d) => d.advantage > 2).slice(0, 3);
   const warnings = chartData.filter((d) => d.advantage < -2).slice(0, 3);
 
+  const countLowStars = (res: AnalysisResult) =>
+    res.reviews.filter((r) => r.rating !== null && r.rating <= 3).length;
+  const starSummaryLabel = (res: AnalysisResult) => {
+    const rated = res.reviews.filter((r) => r.rating !== null).map((r) => r.rating as number);
+    if (rated.length === 0) return 'chưa rõ số sao';
+    const min = Math.min(...rated);
+    const max = Math.max(...rated);
+    return min === max ? `chỉ ${min}★` : `${min}–${max}★`;
+  };
+  const leftLowCount = countLowStars(leftReport.result);
+  const rightLowCount = countLowStars(rightReport.result);
+  const skewedReports = [
+    ...(leftLowCount === 0
+      ? [{ side: 'SP A', title: leftReport.productTitle, label: starSummaryLabel(leftReport.result) }]
+      : []),
+    ...(rightLowCount === 0
+      ? [{ side: 'SP B', title: rightReport.productTitle, label: starSummaryLabel(rightReport.result) }]
+      : []),
+  ];
+
   return (
     <div className="space-y-5">
       {/* Selector bar */}
@@ -131,7 +151,7 @@ export function CompetitorCompareView({
             >
               {options.map((opt) => (
                 <option key={opt.id} value={opt.id}>
-                  {opt.productTitle} · {opt.result.kpis.valid_reviews} review · {new Date(opt.savedAt).toLocaleString('vi-VN')}
+                  {opt.productTitle} · {opt.result.kpis.valid_reviews} review ({starSummaryLabel(opt.result)}) · {new Date(opt.savedAt).toLocaleString('vi-VN')}
                 </option>
               ))}
             </select>
@@ -154,25 +174,45 @@ export function CompetitorCompareView({
             >
               {options.map((opt) => (
                 <option key={opt.id} value={opt.id}>
-                  {opt.productTitle} · {opt.result.kpis.valid_reviews} review · {new Date(opt.savedAt).toLocaleString('vi-VN')}
+                  {opt.productTitle} · {opt.result.kpis.valid_reviews} review ({starSummaryLabel(opt.result)}) · {new Date(opt.savedAt).toLocaleString('vi-VN')}
                 </option>
               ))}
             </select>
           </div>
         </div>
+
+        {skewedReports.length > 0 && (
+          <div
+            role="status"
+            className="mt-3.5 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-950"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-bold">
+                Vì sao tỷ lệ lỗi hiển thị 0.0%? Do mẫu đánh giá chưa có bình luận 1–3 sao!
+              </p>
+              <p>
+                {skewedReports
+                  .map((item) => `${item.side} ("${item.title.slice(0, 48)}${item.title.length > 48 ? '…' : ''}") hiện đang có 0 đánh giá 1–3 sao (${item.label})`)
+                  .join(' · ')}
+                . Trên Shopee, tab <strong>&ldquo;Tất cả&rdquo;</strong> luôn xếp đánh giá 5 sao lên đầu nên dù quét hàng trăm review vẫn có thể toàn 5 sao. Hãy quay lại sản phẩm đó, bấm bộ lọc <strong>1 Sao / 2 Sao / 3 Sao</strong> rồi bật Thanh Hút gom thêm để so sánh chính xác điểm yếu thực sự.
+              </p>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Head-to-head metric cards */}
       <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <p className="text-xs font-semibold text-slate-500 uppercase">Điểm sức khỏe VOC</p>
+          <p className="text-xs font-semibold text-slate-500 uppercase">Điểm sức khỏe đánh giá</p>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <div>
               <span className="font-mono-num text-2xl font-bold text-[var(--color-primary)]">
                 {leftHealth.score}
               </span>
-              <span className="mx-2 text-xs text-slate-400">vs</span>
-              <span className="font-mono-num text-xl font-bold text-amber-600">
+              <span className="mx-2 text-xs text-slate-600">vs</span>
+              <span className="font-mono-num text-xl font-bold text-amber-700">
                 {rightHealth.score}
               </span>
             </div>
@@ -203,8 +243,8 @@ export function CompetitorCompareView({
               <span className="font-mono-num text-2xl font-bold text-slate-900">
                 {leftReport.result.kpis.negative_pct.toFixed(1)}%
               </span>
-              <span className="mx-2 text-xs text-slate-400">vs</span>
-              <span className="font-mono-num text-xl font-bold text-amber-600">
+              <span className="mx-2 text-xs text-slate-600">vs</span>
+              <span className="font-mono-num text-xl font-bold text-amber-700">
                 {rightReport.result.kpis.negative_pct.toFixed(1)}%
               </span>
             </div>

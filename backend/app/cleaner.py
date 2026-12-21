@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import csv
 import io
 import re
 from zipfile import BadZipFile, ZipFile
 from pathlib import Path
 from typing import Any
 
+import openpyxl
 import pandas as pd
 
 MAX_ROWS = 3000
 MAX_COLUMNS = 64
 MAX_UPLOAD = 5 * 1024 * 1024
+MAX_UNCOMPRESSED_XLSX = 32 * 1024 * 1024
 
 COMMENT_ALIASES = [
     "comment",
@@ -60,7 +63,7 @@ COIN_SPAM_REGEX = re.compile(
     r"săn\s*xu|san\s*xu|mang\s*tính\s*chất\s*minh\s*họa|mang\s*tinh\s*chat\s*minh\s*hoa|"
     r"hình\s*ảnh\s*(?:chỉ\s*)?mang\s*tính\s*chất|hinh\s*anh\s*(?:chi\s*)?mang\s*tinh\s*chat|"
     r"video\s*(?:chỉ\s*)?mang\s*tính\s*chất|video\s*(?:chi\s*)?mang\s*tinh\s*chat|"
-    r"đánh\s*giá\s*(?:để\s*)?nhận\s*(?:xu|quà)?|danh\s*gia\s*(?:de\s*)?nhan)",
+    r"đánh\s*giá\s*(?:để\s*)?nhận\s*(?:xu|quà)|danh\s*gia\s*(?:de\s*)?nhan\s*(?:xu|qua))",
     re.IGNORECASE,
 )
 
@@ -71,25 +74,36 @@ GENERIC_FILLER_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-REPEATED_CHAR_REGEX = re.compile(r"(.)\1{4,}", re.IGNORECASE)
+REPEATED_CHAR_REGEX = re.compile(r"([^\W_])\1{4,}", re.IGNORECASE | re.UNICODE)
 LEADING_RATING_REGEX = re.compile(
-    r"^\s*(?:\[(\d)\s*(?:sao|\*)?\]|(\d)\s*(?:sao|\*)\s*[:\-|]|(\d)\s*\|)\s*(.+)$",
+    r"^\s*(?:\[([1-5])\s*(?:sao|\*)?\]|([1-5])\s*(?:sao|\*)\s*[:\-|]|([1-5])\s*\|)\s*(.+)$",
     re.IGNORECASE,
 )
+_STRICT_RATING_RE = re.compile(r"^\s*([0-9]+(?:[.,][0-9]+)?)\s*(?:/\s*5|sao|\*)?\s*$", re.IGNORECASE)
 
 
 def _normalize_col_name(name: str) -> str:
     return re.sub(r"\s+", " ", str(name).strip().lower())
 
 
-def _find_column(columns: list[str], aliases: list[str]) -> str | None:
-    normalized = {_normalize_col_name(c): c for c in columns}
+_EXACT_ONLY_ALIASES = {"id", "ma", "mã", "tên", "ten", "điểm", "diem"}
+
+
+def _find_column(columns: list[str], aliases: list[str], used: set[str] | None = None) -> str | None:
+    skip = used or set()
+    available = [c for c in columns if c not in skip]
+    normalized = {_normalize_col_name(c): c for c in available}
     for alias in aliases:
         if alias in normalized:
             return normalized[alias]
     for norm_col, orig_col in normalized.items():
         for alias in aliases:
-            if alias in norm_col:
+            if alias in _EXACT_ONLY_ALIASES:
+                continue
+            if len(alias) <= 4:
+                if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", norm_col, flags=re.UNICODE):
+                    return orig_col
+            elif alias in norm_col:
                 return orig_col
     return None
 
@@ -97,12 +111,23 @@ def _find_column(columns: list[str], aliases: list[str]) -> str | None:
 def _safe_rating(value: Any) -> int | None:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        fval = float(value)
+        if 1.0 <= fval <= 5.0:
+            return int(round(fval))
+        return None
     text = str(value).strip()
     if not text:
         return None
-    match = re.search(r"[1-5]", text)
-    if match:
-        return int(match.group(0))
+    m = _STRICT_RATING_RE.match(text)
+    if m:
+        fval = float(m.group(1).replace(",", "."))
+        if 1.0 <= fval <= 5.0:
+            return int(round(fval))
+        return None
+    star_m = re.search(r"(?<!\d)([1-5])\s*(?:sao|\*|/\s*5)\b", text, re.IGNORECASE)
+    if star_m:
+        return int(star_m.group(1))
     return None
 
 
@@ -119,7 +144,8 @@ def _dataframe_to_rows(df: pd.DataFrame) -> list[dict[str, Any]]:
     df = df.copy()
     df.columns = columns
 
-    comment_col = _find_column(columns, COMMENT_ALIASES)
+    used_cols: set[str] = set()
+    comment_col = _find_column(columns, COMMENT_ALIASES, used_cols)
     if comment_col is None:
         if len(columns) == 1:
             comment_col = columns[0]
@@ -133,12 +159,21 @@ def _dataframe_to_rows(df: pd.DataFrame) -> list[dict[str, Any]]:
                     best_len = float(avg_len)
                     best_col = c
             comment_col = best_col
+    used_cols.add(comment_col)
 
-    rating_col = _find_column(columns, RATING_ALIASES)
-    date_col = _find_column(columns, DATE_ALIASES)
-    author_col = _find_column(columns, AUTHOR_ALIASES)
-    variant_col = _find_column(columns, VARIANT_ALIASES)
-    id_col = _find_column(columns, ID_ALIASES)
+    rating_col = _find_column(columns, RATING_ALIASES, used_cols)
+    if rating_col:
+        used_cols.add(rating_col)
+    date_col = _find_column(columns, DATE_ALIASES, used_cols)
+    if date_col:
+        used_cols.add(date_col)
+    author_col = _find_column(columns, AUTHOR_ALIASES, used_cols)
+    if author_col:
+        used_cols.add(author_col)
+    variant_col = _find_column(columns, VARIANT_ALIASES, used_cols)
+    if variant_col:
+        used_cols.add(variant_col)
+    id_col = _find_column(columns, ID_ALIASES, used_cols)
 
     rows: list[dict[str, Any]] = []
     for idx, record in df.iterrows():
@@ -159,20 +194,73 @@ def _dataframe_to_rows(df: pd.DataFrame) -> list[dict[str, Any]]:
     return rows
 
 
+def _verify_safe_xlsx_archive(content: bytes) -> None:
+    """Stream-decompress ZIP entries to defeat forged ZipInfo.file_size zip bombs."""
+    try:
+        with ZipFile(io.BytesIO(content)) as archive:
+            infos = archive.infolist()
+            if len(infos) > 500:
+                raise ValueError("Tệp Excel chứa quá nhiều thành phần. Vui lòng chuyển thành CSV.")
+            total_uncompressed = 0
+            for info in infos:
+                if info.flag_bits & 0x1:
+                    raise ValueError("Không hỗ trợ tệp Excel có mật khẩu bảo vệ.")
+                with archive.open(info, "r") as stream:
+                    while True:
+                        chunk = stream.read(65_536)
+                        if not chunk:
+                            break
+                        total_uncompressed += len(chunk)
+                        if total_uncompressed > MAX_UNCOMPRESSED_XLSX:
+                            raise ValueError("Tệp Excel quá lớn sau khi giải nén. Vui lòng chuyển thành CSV.")
+    except BadZipFile:
+        raise ValueError("Tệp XLSX không hợp lệ.") from None
+
+
+def _read_xlsx_bounded(content: bytes) -> pd.DataFrame:
+    """Stream-read XLSX with read_only=True so large workbooks never spike RAM."""
+    wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        if ws is None:
+            raise ValueError("Tệp Excel không có trang tính hợp lệ.")
+        row_iter = ws.iter_rows(values_only=True, max_row=MAX_ROWS + 2, max_col=MAX_COLUMNS + 1)
+        header_raw = next(row_iter, None)
+        if not header_raw:
+            raise ValueError("Tệp Excel trống.")
+        # Trim trailing empty header columns
+        header_list = list(header_raw)
+        while header_list and (header_list[-1] is None or str(header_list[-1]).strip() == ""):
+            header_list.pop()
+        if not header_list:
+            raise ValueError("Tệp Excel không có dòng tiêu đề hợp lệ.")
+        if len(header_list) > MAX_COLUMNS:
+            raise ValueError("Mỗi tệp hỗ trợ tối đa 3.000 đánh giá và 64 cột.")
+        headers = [str(c).strip() if c is not None else f"col_{i + 1}" for i, c in enumerate(header_list)]
+        col_count = len(headers)
+        records: list[tuple[Any, ...]] = []
+        for r in row_iter:
+            if len(r) > MAX_COLUMNS and any(cell is not None for cell in r[MAX_COLUMNS:]):
+                raise ValueError("Mỗi tệp hỗ trợ tối đa 3.000 đánh giá và 64 cột.")
+            sliced = tuple(r[i] if i < len(r) else None for i in range(col_count))
+            if all(cell is None or str(cell).strip() == "" for cell in sliced):
+                continue
+            records.append(sliced)
+            if len(records) > MAX_ROWS:
+                raise ValueError("Mỗi tệp hỗ trợ tối đa 3.000 đánh giá và 64 cột.")
+        return pd.DataFrame(records, columns=headers)
+    finally:
+        wb.close()
+
+
 def parse_uploaded_bytes(filename: str, content: bytes) -> list[dict[str, Any]]:
     """Parse uploaded CSV or Excel bytes entirely in memory (safe for non-ASCII paths)."""
     ext = Path(filename).suffix.lower()
     if len(content) > MAX_UPLOAD:
         raise ValueError("Tệp đánh giá vượt quá 5 MB.")
     if ext == ".xlsx":
-        try:
-            with ZipFile(io.BytesIO(content)) as workbook:
-                if (len(workbook.infolist()) > 500 or
-                        sum(i.file_size for i in workbook.infolist()) > 32 * 1024 * 1024):
-                    raise ValueError("Tệp Excel quá lớn sau khi giải nén. Vui lòng chuyển thành CSV.")
-        except BadZipFile:
-            raise ValueError("Tệp XLSX không hợp lệ.") from None
-        df = pd.read_excel(io.BytesIO(content), nrows=MAX_ROWS + 1, engine="openpyxl")
+        _verify_safe_xlsx_archive(content)
+        df = _read_xlsx_bounded(content)
         return _dataframe_to_rows(df)
 
     if ext == ".csv" or ext == "":
@@ -182,6 +270,9 @@ def parse_uploaded_bytes(filename: str, content: bytes) -> list[dict[str, Any]]:
             except UnicodeDecodeError:
                 continue
             try:
+                first_row = next(csv.reader(io.StringIO(text)), [])
+                if len(first_row) > MAX_COLUMNS:
+                    raise ValueError("Mỗi tệp hỗ trợ tối đa 3.000 đánh giá và 64 cột.")
                 df = pd.read_csv(io.StringIO(text), nrows=MAX_ROWS + 1)
             except (pd.errors.ParserError, pd.errors.EmptyDataError):
                 raise ValueError("Không đọc được CSV. Kiểm tra tiêu đề và dấu phân cách.") from None
@@ -299,8 +390,10 @@ def filter_spam_reviews(
             )
             continue
 
-        # Always filter admissions of not having opened or tried the product
-        if UNOPENED_SPAM_REGEX.search(comment):
+        # Filter admissions of not having opened/tried, unless low-star concrete defect feedback
+        if UNOPENED_SPAM_REGEX.search(comment) and not (
+            rating is not None and rating <= 2 and len(alnum_text) >= 24
+        ):
             spam_rows.append(
                 {
                     "review_id": rid,

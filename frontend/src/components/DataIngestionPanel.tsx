@@ -5,12 +5,47 @@ import {
   Chrome,
   ClipboardList,
   Database,
+  Download,
   FileSpreadsheet,
   Loader2,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
 import type { AnalyzePayload, StreamProgressState } from '../types';
+
+const SAMPLE_CSV_ROWS: Array<[number, string, string]> = [
+  [1, 'Shop gói hàng sơ sài chỉ bọc 1 lớp nilon mỏng, hộp sản phẩm về bị móp méo hết góc.', '2026-12-01'],
+  [1, 'Áo form nhỏ hơn bảng size khá nhiều, mình 60kg đặt size L mặc vẫn chật vai khó chịu.', '2026-12-02'],
+  [2, 'Vải ngoài thực tế mỏng hơn ảnh mẫu, chỉ thừa ở đường may cổ áo hơi nhiều.', '2026-12-03'],
+  [2, 'Giao hàng mất 6 ngày mới tới nội thành, nhắn tin hỏi shop nhưng trả lời khá chậm.', '2026-12-04'],
+  [3, 'Sản phẩm dùng tạm ổn trong tầm giá nhưng màu thực tế hơi tối hơn hình đăng.', '2026-12-05'],
+  [3, 'Hộp bị rách nhẹ lúc giao, may là bên trong không vỡ, shop nên quấn thêm xốp nổ.', '2026-12-06'],
+  [4, 'Chất vải mềm mát, mặc đi tập thoải mái, chỉ trừ 1 sao vì hơi ít hướng dẫn chọn size.', '2026-12-07'],
+  [5, 'Vải dày dặn mát tay, đường may chắc chắn, mặc lên form rất gọn dáng.', '2026-12-08'],
+  [5, 'Giao nhanh hôm trước đặt hôm sau nhận được, đúng màu đúng mẫu như mô tả.', '2026-12-09'],
+  [5, 'Giá hợp lý mà chất lượng vượt mong đợi, sẽ quay lại mua thêm màu khác.', '2026-12-10'],
+  [5, 'Hình ảnh chỉ mang tính chất nhận xu.', '2026-12-11'],
+  [5, 'Ok', '2026-12-12'],
+];
+
+const SAMPLE_TEXT_LINES = SAMPLE_CSV_ROWS.map(([star, comment]) => `[${star} sao] ${comment}`).join('\n');
+
+function downloadSampleCsv() {
+  const header = 'rating,comment,created_at';
+  const body = SAMPLE_CSV_ROWS.map(
+    ([rating, comment, date]) => `${rating},"${comment.replace(/"/g, '""')}",${date}`,
+  ).join('\n');
+  const blob = new Blob([`\uFEFF${header}\n${body}\n`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'mau_danh_gia_reviewpulse.csv';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
 
 interface DataIngestionPanelProps {
   loading: boolean;
@@ -22,10 +57,10 @@ interface DataIngestionPanelProps {
 }
 
 const PIPELINE_STEPS = [
-  { id: 'cleaning', label: 'Lọc rác & nhận xu (Python)' },
-  { id: 'batch', label: 'Phân loại cảm xúc & lỗi theo lô' },
-  { id: 'counting', label: 'Đếm số lượng & % (Python)' },
-  { id: 'report', label: 'Sinh báo cáo đề xuất hành động' },
+  { id: 'cleaning', label: 'Lọc bình luận nhận xu & trùng lặp' },
+  { id: 'batch', label: 'AI phân loại cảm xúc & nhóm lỗi' },
+  { id: 'counting', label: 'Tổng hợp số liệu & tỷ lệ %' },
+  { id: 'report', label: 'Viết báo cáo đề xuất hành động' },
 ];
 
 function getStepStatus(
@@ -118,8 +153,8 @@ export function DataIngestionPanel({
             <span>Nạp dữ liệu đánh giá sản phẩm</span>
           </h2>
           <p className="mt-0.5 text-sm text-[var(--color-text-muted)]">
-            Hỗ trợ file xuất từ Shopee / TikTok Shop (.csv, .xlsx) hoặc dán danh sách bình luận thô.
-            Python tự động lọc bỏ bình luận nhận xu, ngắn và trùng lặp trước khi gửi Gemini AI.
+            Hỗ trợ file xuất từ Shopee / TikTok Shop (.csv, .xlsx) hoặc dán danh sách bình luận.
+            Hệ thống tự động loại bỏ câu nhận xu, quá ngắn và trùng lặp trước khi AI phân tích.
           </p>
         </div>
 
@@ -130,7 +165,7 @@ export function DataIngestionPanel({
             className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-[var(--color-primary)] transition-colors duration-150 hover:bg-blue-100"
           >
             <Chrome className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Quét trực tiếp bằng Chrome Extension</span>
+            <span>Quét trực tiếp bằng Tiện ích Chrome</span>
           </button>
         )}
       </div>
@@ -229,24 +264,50 @@ export function DataIngestionPanel({
             type="file"
             accept=".csv,.xlsx,.xls"
             onChange={handleFileChange}
-            className="hidden"
+            className="sr-only"
             id="review-file-input"
+            aria-label="Chọn tệp CSV hoặc Excel đánh giá"
           />
-          <label
-            htmlFor="review-file-input"
-            className="mt-3.5 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-white px-3.5 py-2 text-xs font-semibold text-[var(--color-primary)] shadow-xs transition-colors duration-150 hover:bg-blue-50"
-          >
-            {selectedFile ? 'Chọn file khác' : 'Chọn file từ máy tính'}
-          </label>
+          <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-white px-3.5 py-2 text-xs font-semibold text-[var(--color-primary)] shadow-xs transition-colors duration-150 hover:bg-blue-50"
+            >
+              {selectedFile ? 'Chọn file khác' : 'Chọn file từ máy tính'}
+            </button>
+            <button
+              type="button"
+              onClick={downloadSampleCsv}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition-colors duration-150 hover:border-blue-200 hover:bg-blue-50 hover:text-[var(--color-primary)]"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Tải file CSV mẫu (.csv)</span>
+            </button>
+          </div>
         </div>
       ) : (
         <div>
-          <label
-            htmlFor="raw-reviews-textarea"
-            className="mb-1.5 block text-sm font-medium text-[var(--color-body)]"
-          >
-            Mỗi dòng một bình luận (tùy chọn ghi số sao ở đầu, ví dụ: <span className="font-mono-num">[1 sao] ...</span>)
-          </label>
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="raw-reviews-textarea"
+              className="text-sm font-medium text-[var(--color-body)]"
+            >
+              Mỗi dòng một bình luận (tùy chọn ghi số sao ở đầu, ví dụ: <span className="font-mono-num">[1 sao] ...</span>)
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                setRawText(SAMPLE_TEXT_LINES);
+                setLocalError(null);
+                onClearError();
+              }}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-blue-100"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Chèn nhanh 12 bình luận mẫu để thử</span>
+            </button>
+          </div>
           <textarea
             id="raw-reviews-textarea"
             rows={5}
@@ -258,7 +319,7 @@ export function DataIngestionPanel({
             placeholder={
               '[1 sao] Shop gói hàng quá ẩu, rách túi áo bị bám bẩn.\n[2 sao] Áo form nhỏ hơn bảng size, mặc chật vai.\n[5 sao] Hình ảnh mang tính chất nhận xu thôi ạ.\n[5 sao] Vải mát dày dặn, đóng gói hộp giấy rất đẹp.'
             }
-            className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-sm text-[var(--color-body)] placeholder:text-slate-400 focus:border-[var(--color-primary)] focus:bg-white focus:outline-none"
+            className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-sm text-[var(--color-body)] placeholder:text-slate-500 focus:border-[var(--color-primary)] focus:bg-white focus-visible:ring-2 focus-visible:ring-blue-600/30"
           />
         </div>
       )}
@@ -286,7 +347,7 @@ export function DataIngestionPanel({
 
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs text-[var(--color-text-muted)]">
-          Nguyên tắc Hybrid AI: Python tự lọc rác và đếm số liệu; AI chỉ phân loại ý nghĩa từng lô 30 bình luận.
+          Số liệu và tỷ lệ % được hệ thống thống kê chính xác 100% từ dữ liệu gốc; AI chỉ đọc hiểu bình luận và viết đề xuất.
         </p>
         <button
           type="button"
@@ -319,7 +380,14 @@ export function DataIngestionPanel({
               {progress.progress}%
             </span>
           </div>
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-blue-100">
+          <div
+            role="progressbar"
+            aria-label="Tiến độ phân tích"
+            aria-valuenow={Math.min(100, Math.max(4, progress.progress))}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="h-2.5 w-full overflow-hidden rounded-full bg-blue-100"
+          >
             <div
               className="h-full rounded-full bg-[var(--color-primary)] transition-all duration-300"
               style={{ width: `${Math.min(100, Math.max(4, progress.progress))}%` }}

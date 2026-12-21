@@ -1,13 +1,21 @@
 (() => {
+  if (!globalThis.reviewPulseProductPage?.(window.location.href)) {
+    throw new Error('Chỉ bật thanh gom trên trang chi tiết sản phẩm được hỗ trợ.');
+  }
   const HOST_ID = 'reviewpulse-floating-host';
   const cmd = window.__reviewPulseCommand;
   delete window.__reviewPulseCommand;
   const scope = cmd?.scope;
+  const product = reviewPulseProductKey(window.location.href);
+  let checkpoint = null;
 
   function sendBg(payload) {
+    if (reviewPulseProductKey(window.location.href) !== product) {
+      return Promise.resolve({ ok: false, error: 'Đã rời trang sản phẩm. Hãy mở lại tiện ích trên sản phẩm cần phân tích.' });
+    }
     return new Promise((resolve) => {
       try {
-        chrome.runtime.sendMessage({ ...payload, scope }, (resp) => {
+        chrome.runtime.sendMessage({ sourceUrl: window.location.href, jobId: checkpoint?.id, ...payload, scope }, (resp) => {
           if (chrome.runtime.lastError) {
             resolve({ ok: false, error: chrome.runtime.lastError.message });
             return;
@@ -20,60 +28,38 @@
     });
   }
 
-  function isVisibleElement(el) {
-    if (!el || el.nodeType !== 1) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-      return false;
-    }
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
+  const isVisibleElement = globalThis.reviewPulseVisible;
+  function hasBlockingGate() {
+    return reviewPulseProductKey(window.location.href) !== product || reviewPulseVerificationVisible();
   }
 
-  function hasBlockingGate() {
-    if (/\/buyer\/login|\/account\/signin/i.test(window.location.href)) {
-      return true;
-    }
-    const dialogs = document.querySelectorAll('[role="dialog"], .shopee-popup, .captcha-container, [class*="verify-modal"]');
-    for (const d of dialogs) {
-      if (!isVisibleElement(d)) continue;
-      const txt = (d.textContent || '').toLowerCase();
-      if (
-        /(xác minh|captcha|đăng nhập để tiếp tục|kéo mảnh ghép|chọn tất cả hình)/.test(txt)
-      ) {
-        return true;
-      }
-    }
-    return false;
+  function currentFilter() {
+    const nodes = document.querySelectorAll('.product-rating-overview__filter--active, [data-rp-review-filter][aria-pressed="true"], .mod-reviews [role="tab"][aria-selected="true"]');
+    return [...nodes].filter(isVisibleElement).map(el => el.textContent.replace(/\s*\([^)]*\)/g, '').trim()).sort().join(' / ').slice(0, 500);
   }
 
   function getReviewSignature(reviews) {
     if (!reviews || reviews.length === 0) return '';
-    const first = (reviews[0].comment || '').slice(0, 60);
-    const last = (reviews[reviews.length - 1].comment || '').slice(0, 60);
-    return `${reviews.length}|${first}|${last}`;
+    return JSON.stringify(reviews.map(r => r.review_id || [r.author, r.comment, r.rating]));
   }
 
-  function findNextPageButton() {
-    const selectors = [
-      '.product-ratings button.shopee-icon-button--right:not([disabled])',
-      '.shopee-page-controller button.shopee-icon-button--right:not([disabled])',
-      '.pager button.active + button:not([disabled])',
-      '.shopee-page-controller .shopee-button-solid--primary + button:not(.shopee-icon-button--right):not([disabled])',
-      '[aria-label*="Next" i]:not([disabled])',
-      '[aria-label*="Trang sau" i]:not([disabled])',
-      '[aria-label*="Trang tiếp" i]:not([disabled])',
-      '[class*="pagination"] [class*="next"]:not([disabled]):not([aria-disabled="true"]):not([class*="disabled"])',
-    ];
-    for (const sel of selectors) {
-      const nodes = document.querySelectorAll(sel);
-      for (const node of nodes) {
-        if (isVisibleElement(node)) {
-          return node;
-        }
+  function reviewPager() {
+    const containers = document.querySelectorAll('.product-ratings, .mod-reviews, [data-rp-reviews], [data-e2e="product-review"], [class*="review-list" i], #module_product_review, [class*="customer-reviews" i]');
+    for (const root of containers) {
+      if (!isVisibleElement(root)) continue;
+      const pager = [...root.querySelectorAll('.shopee-page-controller, .pager, [class*="pagination" i], [data-rp-pager], nav[aria-label*="trang" i]')].find(isVisibleElement);
+      if (!pager) continue;
+      const next = [...pager.querySelectorAll('button.shopee-icon-button--right, [aria-label*="next" i], [aria-label*="trang sau" i], [aria-label*="trang tiếp" i], button.next, a.next, [class*="pagination-next" i]')].find(isVisibleElement);
+      const active = pager.querySelector('[aria-current="page"], .shopee-button-solid--primary, .next-current, .active');
+      const page = Number(active?.textContent?.trim()) || null;
+      if (next) {
+        const last = next.matches(':disabled, [disabled], [aria-disabled="true"], [class*="disabled" i]') ||
+          Boolean(next.closest('[aria-disabled="true"], li.disabled'));
+        return { next, last, page, root };
       }
+      if (page) return { page, next: null, last: false, root };
     }
-    return null;
+    return { page: null, next: null, last: false };
   }
 
   function sleep(ms) {
@@ -286,6 +272,15 @@
         }
         .status.ok { background: #f0fdf4; color: #166534; }
         .status.err { background: #fef2f2; color: #991b1b; }
+        .star-warn {
+          font-size: 11px;
+          line-height: 1.4;
+          color: #92400e;
+          background: #fffbeb;
+          border: 1px solid #fcd34d;
+          border-radius: 7px;
+          padding: 6px 8px;
+        }
         .footer-actions {
           display: flex;
           gap: 6px;
@@ -365,16 +360,24 @@
 
           <div class="autopage-row">
             <select id="rp-pages" class="select" aria-label="Số trang tự lật">
-              <option value="3">Tự lật 3 trang</option>
-              <option value="5" selected>Tự lật 5 trang</option>
-              <option value="8">Tự lật 8 trang</option>
-              <option value="10">Tự lật 10 trang</option>
+              <option value="quick" selected>Phân tích nhanh</option>
+              <option value="all">Gom toàn bộ</option>
+              <optgroup label="Số trang cố định">
+                <option value="3">3 trang</option>
+                <option value="5">5 trang</option>
+                <option value="8">8 trang</option>
+                <option value="10">10 trang</option>
+              </optgroup>
             </select>
             <button type="button" id="rp-autopage" class="btn btn-auto">Tự lật trang</button>
             <button type="button" id="rp-stop" class="btn btn-stop hidden">Dừng</button>
           </div>
 
-          <div id="rp-status" class="status">Sẵn sàng. Hãy bấm lọc 1 Sao / 2 Sao / 3 Sao trên trang để tự hút.</div>
+          <div id="rp-status" class="status">Sẵn sàng. Hãy bấm lọc 1 Sao / 2 Sao / 3 Sao trên trang để tự gom.</div>
+
+          <div id="rp-star-hint" class="star-warn hidden" role="note">
+            Mới chỉ gom được đánh giá 4–5 sao. Hãy bấm sang tab <strong>1 Sao / 2 Sao / 3 Sao</strong> trên trang để AI soi đủ lỗi sản phẩm.
+          </div>
 
           <div class="footer-actions">
             <button type="button" id="rp-analyze" class="btn btn-analyze">Phân tích ngay (0)</button>
@@ -389,6 +392,8 @@
     const $ = (id) => shadow.getElementById(id);
 
     let liveEnabled = true;
+    let closed = false;
+    let analyzing = false;
     let isPaging = false;
     let stopRequested = false;
     let captureTimer = null;
@@ -409,6 +414,8 @@
       $('rp-high').textContent = String(s.high);
       $('rp-analyze').textContent = `Phân tích ngay (${s.total})`;
       $('rp-pill-text').textContent = `ReviewPulse (${s.total})`;
+      const onlyHighStars = s.total > 0 && s.low === 0 && s.mid === 0;
+      $('rp-star-hint').classList.toggle('hidden', !onlyHighStars);
     }
 
     function updateLiveUI() {
@@ -417,11 +424,11 @@
       $('rp-toggle-live').textContent = liveEnabled ? 'Tạm dừng' : 'Bật lại';
     }
 
-    async function captureCurrent(sourceLabel = '') {
-      if (isCapturing || typeof window.__reviewPulseExtract !== 'function') return null;
+    async function captureCurrent(sourceLabel = '', extractedPage = null, cursor = null) {
+      if (hasBlockingGate() || isCapturing || typeof window.__reviewPulseExtract !== 'function') return null;
       isCapturing = true;
       try {
-        const extracted = window.__reviewPulseExtract({ ignoreSelection: true });
+        const extracted = extractedPage || window.__reviewPulseExtract({ ignoreSelection: true });
         if (!extracted || !extracted.reviews || extracted.reviews.length === 0) {
           return { added: 0, total: 0, reviews: [] };
         }
@@ -429,9 +436,13 @@
           type: 'RP_ADD_REVIEWS',
           productTitle: extracted.productTitle,
           sourceUrl: extracted.sourceUrl,
+          marketplaceRating: extracted.marketplaceRating,
+          marketplaceRatingCount: extracted.marketplaceRatingCount,
           reviews: extracted.reviews,
+          cursor,
         });
         if (resp && resp.ok) {
+          checkpoint = resp.checkpoint || null;
           updateCounters(resp.starSummary);
           if (resp.added > 0) {
             setStatus(
@@ -442,7 +453,7 @@
           return { added: resp.added, total: resp.total, reviews: extracted.reviews };
         }
         if (resp && resp.error) {
-          setStatus(resp.error, 'err');
+          throw new Error(resp.error);
         }
         return null;
       } finally {
@@ -450,135 +461,182 @@
       }
     }
 
-    async function syncState() {
-      const resp = await sendBg({ type: 'RP_GET_STATE' });
-      if (resp && resp.ok) {
-        updateCounters(resp.starSummary);
-      }
+    function showResume() {
+      $('rp-autopage').textContent = checkpoint ? 'Tiếp tục' : 'Tự lật trang';
+      $('rp-pages').disabled = Boolean(checkpoint);
+      if (checkpoint) $('rp-pages').value = checkpoint.mode || 'all';
     }
 
-    async function handleAnalyze() {
+    const ready = sendBg({ type: 'RP_GET_STATE' }).then(resp => {
+      if (!resp.ok) throw new Error(resp.error);
+      checkpoint = resp.checkpoint;
+      updateCounters(resp.starSummary);
+      showResume();
+      if (checkpoint) {
+        liveEnabled = false;
+        updateLiveUI();
+        setStatus(`Đã lưu ${resp.starSummary.total} đánh giá qua ${checkpoint.pages} trang. Mở lại trang đánh giá ${checkpoint.page || 'đang dừng'} rồi bấm Tiếp tục.`);
+      }
+    });
+
+    async function resumeCollection() {
+      const response = await sendBg({ type: 'RP_RESUME_COLLECTION', filter: currentFilter() });
+      if (!response.ok) throw new Error(response.error);
+      checkpoint = response.checkpoint;
+    }
+
+    async function handleAnalyze(fromRun = false) {
+      if (closed || analyzing || (isPaging && !fromRun) || hasBlockingGate()) return;
+      analyzing = true;
       $('rp-analyze').disabled = true;
-      setStatus('Đang gửi dữ liệu sang backend ReviewPulse VN...', '');
       try {
-        await captureCurrent();
-        const resp = await sendBg({ type: 'RP_ANALYZE_BUFFER', autoOpen: true });
-        if (!resp || !resp.ok) {
-          setStatus((resp && resp.error) || 'Không thể phân tích dữ liệu.', 'err');
-          return;
-        }
+        if (!fromRun && checkpoint) await resumeCollection();
+        if (!fromRun && !checkpoint) await captureCurrent();
+        if (hasBlockingGate() || closed || stopRequested) throw new Error('Đã dừng. Giỏ đánh giá vẫn được giữ.');
+        setStatus('Đang phân tích giỏ đánh giá...');
+        const resp = await sendBg({ type: 'RP_ANALYZE_BUFFER', finished: fromRun });
+        if (!resp.ok) throw new Error(resp.error);
+        checkpoint = null;
+        showResume();
         updateCounters(resp.starSummary);
-        setStatus(
-          `Đã phân tích ${resp.result.kpis.total_reviews} review (lọc ${resp.result.kpis.spam_filtered_count} rác). Đang mở Dashboard!`,
-          'ok',
-        );
+        setStatus(`Đã phân tích ${resp.result.kpis.total_reviews} đánh giá.`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
       } finally {
+        analyzing = false;
         $('rp-analyze').disabled = false;
       }
     }
 
-    async function runAutoPagination(maxPages = 5, analyzeAfter = false) {
-      if (isPaging) return;
+    function checkRunning() {
+      if (stopRequested || closed) throw new Error('Đã dừng theo yêu cầu. Giỏ đánh giá vẫn được giữ.');
+      if (hasBlockingGate()) throw new Error('Đã dừng và giữ giỏ. Hãy tự hoàn tất xác minh rồi quay lại cùng sản phẩm để tiếp tục.');
+      if (typeof checkpoint?.filter === 'string' && currentFilter() !== checkpoint.filter) {
+        throw new Error('Bộ lọc đã đổi. Hãy chọn lại ' + (checkpoint.filter || 'bộ lọc ban đầu') + ' rồi tiếp tục.');
+      }
+    }
+
+    async function followPage(button, signature) {
+      button.scrollIntoView({ block: 'center' });
+      checkRunning();
+      button.click();
+      let changed = false;
+      for (let poll = 0; poll < 24; poll++) {
+        await sleep(350);
+        checkRunning();
+        const next = window.__reviewPulseExtract({ ignoreSelection: true });
+        const nextSignature = getReviewSignature(next.reviews);
+        if (nextSignature && nextSignature !== signature) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) throw new Error('Trang kế chưa tải xong. Giỏ đã được giữ, hãy kiểm tra mục đánh giá rồi tiếp tục.');
+      await sleep(500);
+    }
+
+    async function runAutoPagination(maxPages, analyzeAfter) {
+      if (isPaging || analyzing || closed) return;
       isPaging = true;
       stopRequested = false;
+      liveEnabled = false;
+      updateLiveUI();
+      clearTimeout(captureTimer);
       $('rp-autopage').classList.add('hidden');
       $('rp-stop').classList.remove('hidden');
-
-      let pagesDone = 0;
-      let totalAddedThisRun = 0;
-
+      for (const id of ['rp-analyze', 'rp-clear', 'rp-toggle-live']) $(id).disabled = true;
       try {
-        for (let step = 1; step <= maxPages; step += 1) {
-          if (stopRequested) {
-            setStatus(`Đã dừng theo yêu cầu tại trang ${step - 1}.`, '');
-            break;
-          }
-          if (hasBlockingGate()) {
-            setStatus('Phát hiện màn hình đăng nhập hoặc xác minh. Đã dừng tự động, giữ nguyên dữ liệu đã gom.', 'err');
-            break;
-          }
-
-          setStatus(`Đang gom trang ${step}/${maxPages}...`, '');
-          const cap = await captureCurrent(`trang ${step}`);
-          pagesDone = step;
-          if (cap && cap.added > 0) totalAddedThisRun += cap.added;
-
-          if (step === maxPages || stopRequested) break;
-
-          const nextBtn = findNextPageButton();
-          if (!nextBtn) {
-            setStatus(
-              `Đã gom hết trang cuối (quét ${pagesDone} trang, +${totalAddedThisRun} review mới).`,
-              'ok',
-            );
-            break;
-          }
-
-          const prevSig = getReviewSignature(cap ? cap.reviews : []);
-          nextBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          await sleep(220);
-          nextBtn.click();
-
-          setStatus(`Đang chờ trang ${step + 1}/${maxPages} tải xong...`, '');
-          let changed = false;
-          const startedAt = Date.now();
-          while (Date.now() - startedAt < 3800) {
-            if (stopRequested || hasBlockingGate()) break;
-            await sleep(350);
-            const probe =
-              typeof window.__reviewPulseExtract === 'function'
-                ? window.__reviewPulseExtract({ ignoreSelection: true })
-                : null;
-            const curSig = getReviewSignature(probe ? probe.reviews : []);
-            if (curSig && curSig !== prevSig) {
-              changed = true;
-              break;
-            }
-          }
-
-          if (!changed) {
-            if (hasBlockingGate()) {
-              setStatus('Phát hiện yêu cầu đăng nhập/xác minh. Đã dừng tự động.', 'err');
-            } else {
-              setStatus(
-                `Trang không đổi sau khi chuyển (đã gom ${pagesDone} trang, +${totalAddedThisRun} review mới).`,
-                'ok',
-              );
-            }
-            break;
-          }
-          await sleep(700);
+        await ready;
+        checkRunning();
+        const mode = checkpoint ? (checkpoint.mode || 'all') : maxPages;
+        const persistent = mode === 'all' || mode === 'quick';
+        if (checkpoint) await resumeCollection();
+        else if (persistent) {
+          const start = await sendBg({ type: 'RP_START_COLLECTION', jobId: crypto.randomUUID(), mode, filter: currentFilter() });
+          if (!start.ok) throw new Error(start.error);
+          checkpoint = start.checkpoint;
         }
-
-        if (!stopRequested) {
-          const st = await sendBg({ type: 'RP_GET_STATE' });
-          const grandTotal = (st && st.starSummary && st.starSummary.total) || 0;
-          setStatus(
-            `Hoàn tất lật ${pagesDone} trang (+${totalAddedThisRun} mới). Tổng giỏ: ${grandTotal} review.`,
-            'ok',
-          );
-          if (analyzeAfter && grandTotal > 0) {
-            await handleAnalyze();
-          }
+        if (checkpoint?.submitting) {
+          await handleAnalyze(true);
+          return;
         }
+        const seen = new Set();
+        let pages = checkpoint?.pages || 0;
+        let resuming = Boolean(pages);
+        const revisited = new Set();
+        for (;;) {
+          checkRunning();
+          const extracted = window.__reviewPulseExtract({ ignoreSelection: true });
+          const signature = getReviewSignature(extracted.reviews);
+          if (!signature) throw new Error('Chưa đọc được đánh giá. Hãy mở mục Đánh giá rồi tiếp tục.');
+          const pager = reviewPager();
+          const samePage = resuming && (signature === checkpoint.signature ||
+            (!checkpoint.signatureVersion && checkpoint.signature === JSON.stringify(extracted.reviews.map(r => [r.author, r.comment, r.rating]))));
+          if (resuming && !samePage && !(pager.page && checkpoint.page && pager.page === checkpoint.page + 1)) {
+            if (revisited.has(signature)) throw new Error('Không thể trở lại trang đã lưu. Hãy chọn trang và bộ lọc cũ rồi tiếp tục.');
+            revisited.add(signature);
+            const buttons = pager.root?.querySelectorAll('.shopee-page-controller button, .pager button, [class*="pagination"] button, [class*="pagination"] a') || [];
+            const saved = [...buttons].find(button => button.textContent?.trim() === String(checkpoint.page)
+              && isVisibleElement(button) && !button.matches(':disabled, [aria-disabled="true"]'));
+            // A reopened tab often starts on page 1 and only shows nearby page numbers.
+            // Seek without writing or advancing the durable cursor until it matches.
+            const canSeek = !pager.last && (!pager.page || !checkpoint.page || pager.page < checkpoint.page);
+            const button = (pager.page !== checkpoint.page && saved) || (canSeek && pager.next);
+            if (button) {
+              setStatus(`Đang trở lại trang đã lưu ${checkpoint.page || ''}. Giỏ vẫn giữ nguyên.`);
+              await followPage(button, signature);
+              continue;
+            }
+            throw new Error(`Hãy mở lại đúng trang đánh giá ${checkpoint.page || 'vừa gom'} và bộ lọc cũ rồi bấm Tiếp tục.`);
+          }
+          resuming = false;
+          if (seen.has(signature)) throw new Error('Sàn quay lại trang đã gom. Đã tạm dừng và giữ giỏ.');
+          seen.add(signature);
+          if (!samePage) {
+            pages += 1;
+            const cap = await captureCurrent('trang ' + pages, extracted, { pages, signature, signatureVersion: 2, firstPage: checkpoint?.firstPage ?? (pages === 1 ? pager.page : null), page: pager.page });
+            if (!cap?.reviews.length) throw new Error('Chưa lưu được trang hiện tại. Hãy tiếp tục để thử lại.');
+          }
+          checkRunning();
+          if (mode === 'quick' && Number($('rp-total').textContent) >= checkpoint.target) break;
+          if (!persistent && pages >= Number(maxPages)) break;
+          if (pager.last) {
+            // The next control can be temporarily disabled while a page is loading.
+            await sleep(800);
+            checkRunning();
+            if (reviewPager().last && getReviewSignature(window.__reviewPulseExtract({ ignoreSelection: true }).reviews) === signature) break;
+            throw new Error('Trạng thái trang cuối vừa thay đổi. Hãy kiểm tra rồi bấm Tiếp tục.');
+          }
+          if (!pager.next) {
+            throw new Error('Chưa xác định được nút trang kế. Nếu đây là trang cuối, bấm Phân tích ngay để gửi giỏ đã gom.');
+          }
+          await followPage(pager.next, signature);
+        }
+        checkRunning();
+        if (persistent || analyzeAfter) await handleAnalyze(true);
+        else setStatus(`Đã gom ${pages} trang.`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
       } finally {
         isPaging = false;
         stopRequested = false;
+        showResume();
         $('rp-autopage').classList.remove('hidden');
         $('rp-stop').classList.add('hidden');
+        for (const id of ['rp-analyze', 'rp-clear', 'rp-toggle-live']) $(id).disabled = false;
       }
     }
 
     function scheduleAutoCapture() {
-      if (!liveEnabled || isPaging) return;
+      if (!liveEnabled || checkpoint || isPaging || analyzing || hasBlockingGate()) return;
       if (captureTimer) clearTimeout(captureTimer);
       captureTimer = setTimeout(() => {
-        captureCurrent('tự động');
+        if (liveEnabled && !isPaging && !analyzing && !checkpoint) captureCurrent('tự động').catch(err => setStatus(err.message, 'err'));
       }, 450);
     }
 
     observer = new MutationObserver((mutations) => {
-      if (!liveEnabled || isPaging) return;
+      if (!liveEnabled || checkpoint || isPaging || analyzing || hasBlockingGate()) return;
       const relevant = mutations.some(
         (m) => m.target !== host && !host.contains(m.target),
       );
@@ -590,7 +648,7 @@
       liveEnabled = !liveEnabled;
       updateLiveUI();
       if (liveEnabled) {
-        captureCurrent('bật lại');
+        if (!checkpoint) captureCurrent('bật lại').catch(err => setStatus(err.message, 'err'));
       } else {
         setStatus('Đã tạm dừng tự động hút.', '');
       }
@@ -607,6 +665,7 @@
     });
 
     function closeWidget() {
+      closed = true;
       stopRequested = true;
       if (observer) observer.disconnect();
       if (captureTimer) clearTimeout(captureTimer);
@@ -616,7 +675,7 @@
     $('rp-close').addEventListener('click', closeWidget);
 
     $('rp-autopage').addEventListener('click', () => {
-      const n = parseInt($('rp-pages').value, 10) || 5;
+      const n = $('rp-pages').value;
       runAutoPagination(n, false);
     });
 
@@ -625,39 +684,43 @@
       setStatus('Đang dừng lật trang...', '');
     });
 
-    $('rp-analyze').addEventListener('click', handleAnalyze);
+    $('rp-analyze').addEventListener('click', () => handleAnalyze());
 
     $('rp-clear').addEventListener('click', async () => {
       const resp = await sendBg({ type: 'RP_CLEAR_BUFFER' });
       if (resp && resp.ok) {
         updateCounters(resp.starSummary);
+        checkpoint = null;
+        showResume();
         setStatus('Đã xóa giỏ gom tạm.', '');
+      } else {
+        setStatus(resp?.error || 'Hãy mở popup tiện ích ReviewPulse VN để xóa lượt gom cũ.', 'err');
       }
     });
 
     const api = {
-      scope,
+      scope, product,
       close: closeWidget,
       show() {
         $('rp-pill').style.display = 'none';
         $('rp-card').classList.remove('hidden');
-        syncState();
-        captureCurrent('hiện tại');
+        ready.then(() => { if (!checkpoint && !isPaging && liveEnabled) scheduleAutoCapture(); }).catch(err => setStatus(err.message, 'err'));
       },
       autopage(maxPages, analyzeAfter) {
         $('rp-pill').style.display = 'none';
         $('rp-card').classList.remove('hidden');
         $('rp-pages').value = String(maxPages || 5);
-        runAutoPagination(maxPages || 5, Boolean(analyzeAfter));
+        return runAutoPagination(maxPages || 5, Boolean(analyzeAfter));
       },
     };
 
     window.__reviewPulseWidget = api;
-    syncState().then(() => captureCurrent('trang hiện tại'));
+
     return api;
   }
 
-  if (window.__reviewPulseWidget?.scope !== scope) window.__reviewPulseWidget?.close();
+  const previous = window.__reviewPulseWidget;
+  if (previous && (previous.scope !== scope || previous.product !== product)) previous.close();
   const widget = window.__reviewPulseWidget || createWidget();
 
   if (cmd && cmd.action === 'autopage') {

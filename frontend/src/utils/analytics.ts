@@ -88,11 +88,17 @@ export function computeAverageStar(reviews: EnrichedReview[]): number | null {
   return Number((sum / rated.length).toFixed(2));
 }
 
-export function computeRatingBreakdown(reviews: EnrichedReview[]): RatingBucket[] {
-  const rated = reviews.filter((r) => typeof r.rating === 'number' && r.rating >= 1 && r.rating <= 5);
-  const total = rated.length;
-  return [5, 4, 3, 2, 1].map((star) => {
-    const count = rated.filter((r) => r.rating === star).length;
+export function computeRatingBreakdown(reviews: EnrichedReview[], population?: Record<string, number>): RatingBucket[] {
+  const counts: Record<string, number> = population ?? {};
+  if (!population) {
+    for (const { rating } of reviews) {
+      if (rating != null && rating >= 1 && rating <= 5) counts[rating] = (counts[rating] ?? 0) + 1;
+    }
+  }
+  const stars = [5, 4, 3, 2, 1];
+  const total = stars.reduce((sum, star) => sum + (counts[star] ?? 0), 0);
+  return stars.map((star) => {
+    const count = counts[star] ?? 0;
     return {
       star,
       label: `${star} sao`,

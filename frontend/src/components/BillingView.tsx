@@ -252,7 +252,6 @@ export function BillingView() {
       } catch (err) {
         if (id !== requestId.current) return;
         const msg = errorText(err);
-        setData(null);
         setError(msg);
         if (notifyUser) toast.error('Không thể tải trạng thái gói', msg);
       } finally {
@@ -410,7 +409,6 @@ export function BillingView() {
     } catch (err) {
       if (id !== requestId.current) return;
       const msg = errorText(err);
-      setData(null);
       setError(msg + ' Hãy bấm Cập nhật trạng thái để kiểm tra đơn trước khi tạo lại.');
       toast.error('Không thể tạo đơn nâng cấp', msg);
     } finally {
