@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
@@ -42,10 +44,16 @@ from .alerts import (
 from .auth import (
     CurrentAdmin,
     CurrentShop,
+    TokenResponse,
+    _validate_password_policy,
     hash_password_checked,
+    issue_rotated_token_for_user,
+    parse_device_label,
     router as auth_router,
+    session_ref_for_jti,
     signing_key,
     validate_and_normalize_email,
+    verify_password_constant_time,
 )
 from .cleaner import filter_spam_reviews, parse_csv_path, parse_raw_text, parse_uploaded_bytes
 from .inputs import BodyLimit, clean_image, production, source_link, test_inputs, validate_rows
@@ -64,7 +72,13 @@ from .mailer import get_google_client_id, is_email_delivery_enabled
 from .sampling import prepare_sample, rating_counts, report_context
 from .schemas import (
     MAX_EXTENSION_ROWS,
+    AccountProfileResponse,
+    AccountProfileUpdateInput,
+    ActiveSessionItem,
+    ChangePasswordInput,
     CollectionDetails,
+    DeleteAccountInput,
+    RevokeSessionInput,
     AdminAuditItem,
     AdminCreateUserInput,
     AdminOrderItem,
@@ -111,24 +125,35 @@ from .storage import (
     admin_revoke_user_sessions,
     admin_toggle_promo_code,
     admin_update_user,
+    change_user_password,
+    clear_user_reports,
     create_billing_order,
     delete_alert_settings,
+    delete_own_account,
     delete_session_db,
+    export_user_account_data,
+    get_account_profile,
     get_alert_settings_raw,
     get_public_announcement,
     get_session_db,
     get_system_settings,
+    get_user_auth_record,
     init_db,
     list_alert_logs,
     list_all_billing_orders,
     list_sessions_db,
+    list_user_auth_sessions,
     mask_secret_token,
     preview_promo_code,
     process_billing_order,
     redeem_gift_code,
+    reserve_usage,
+    revoke_other_auth_sessions,
+    revoke_user_auth_session_by_ref,
     claim_collection,
     save_session_db,
     shop_billing,
+    update_account_profile,
     update_alert_settings,
     update_billing_settings,
     update_system_settings,
@@ -231,6 +256,8 @@ async def validation_error(request: Request, exc: RequestValidationError):
     # Avoid echoing submitted passwords or bot credentials.
     if request.url.path.startswith("/api/auth/"):
         return JSONResponse({"detail": "Vui lòng kiểm tra địa chỉ email và mật khẩu."}, status_code=422)
+    if request.url.path.startswith("/api/account/"):
+        return JSONResponse({"detail": "Thông tin tài khoản không hợp lệ. Vui lòng kiểm tra lại."}, status_code=422)
     if request.url.path.startswith("/api/alerts/"):
         return JSONResponse({"detail": "Cấu hình cảnh báo không hợp lệ."}, status_code=422)
     if request.url.path.startswith(("/api/admin/", "/api/billing/")):
@@ -836,6 +863,142 @@ async def billing_conflict(_: Request, exc: BillingConflict):
 @app.get("/api/system/announcement", response_model=SystemAnnouncementResponse)
 def system_announcement(_: CurrentShop) -> SystemAnnouncementResponse:
     return get_public_announcement()
+
+
+@app.get("/api/account/profile", response_model=AccountProfileResponse)
+def get_my_profile(shop: CurrentShop) -> dict[str, Any]:
+    profile = get_account_profile(shop.id)
+    if profile is None:
+        raise HTTPException(404, "Không tìm thấy hồ sơ tài khoản.")
+    return profile
+
+
+@app.post("/api/account/profile", response_model=AccountProfileResponse)
+def update_my_profile(inp: AccountProfileUpdateInput, shop: CurrentShop) -> dict[str, Any]:
+    profile = update_account_profile(
+        shop.id,
+        display_name=inp.display_name,
+        primary_platform=inp.primary_platform,
+        industry=inp.industry,
+        contact_phone=inp.contact_phone,
+    )
+    if profile is None:
+        raise HTTPException(404, "Không tìm thấy hồ sơ tài khoản.")
+    return profile
+
+
+@app.post("/api/account/change-password", response_model=TokenResponse)
+def change_my_password(
+    inp: ChangePasswordInput, request: Request, shop: CurrentShop,
+) -> TokenResponse:
+    now = int(time.time())
+    window_end = now - now % 300 + 300
+    if not reserve_usage("acct_pwd", shop.id, now, window_end, 10):
+        raise HTTPException(
+            429,
+            "Bạn đã thử đổi mật khẩu quá nhiều lần. Vui lòng thử lại sau ít phút.",
+            headers={"Retry-After": str(window_end - now)},
+        )
+    record = get_user_auth_record(shop.id)
+    if not record or not record.get("is_active", True):
+        raise HTTPException(404, "Không tìm thấy tài khoản.")
+    stored_hash = str(record.get("password_hash") or "")
+    if record.get("google_sub") is not None or not stored_hash.startswith("$argon2"):
+        raise HTTPException(400, "Tài khoản đăng nhập bằng Google không dùng mật khẩu riêng.")
+    current_pw = inp.current_password.get_secret_value()
+    new_pw = inp.new_password.get_secret_value()
+    if not verify_password_constant_time(stored_hash, current_pw):
+        raise HTTPException(401, "Mật khẩu hiện tại không đúng.")
+    _validate_password_policy(new_pw)
+    if hmac.compare_digest(current_pw.encode("utf-8"), new_pw.encode("utf-8")):
+        raise HTTPException(400, "Mật khẩu mới cần khác mật khẩu hiện tại.")
+    new_hash = hash_password_checked(new_pw)
+    updated = change_user_password(shop.id, stored_hash, new_hash)
+    if not updated:
+        raise HTTPException(409, "Thông tin đăng nhập vừa thay đổi. Vui lòng đăng nhập lại.")
+    return issue_rotated_token_for_user(
+        updated,
+        keep_admin=(shop.role == "admin"),
+        device_label=parse_device_label(request.headers.get("user-agent")),
+    )
+
+
+@app.get("/api/account/sessions", response_model=list[ActiveSessionItem])
+def get_my_sessions(shop: CurrentShop) -> list[ActiveSessionItem]:
+    rows = list_user_auth_sessions(shop.id)
+    return [
+        ActiveSessionItem(
+            session_ref=session_ref_for_jti(row["jti"]),
+            scope=row["scope"],
+            device_label=row["device_label"],
+            created_at=row["created_at"],
+            expires_at=row["expires_at"],
+            is_current=hmac.compare_digest(row["jti"], shop.jti),
+        )
+        for row in rows
+    ]
+
+
+@app.post("/api/account/sessions/revoke")
+def revoke_my_session(inp: RevokeSessionInput, shop: CurrentShop) -> dict[str, bool]:
+    outcome = revoke_user_auth_session_by_ref(
+        shop.id, inp.session_ref, session_ref_for_jti, current_jti=shop.jti,
+    )
+    if outcome == "current":
+        raise HTTPException(400, "Không thể thu hồi phiên hiện tại tại đây. Hãy dùng nút Đăng xuất.")
+    if outcome == "not_found":
+        raise HTTPException(404, "Không tìm thấy phiên đăng nhập cần thu hồi.")
+    return {"revoked": True}
+
+
+@app.post("/api/account/sessions/revoke-others")
+def revoke_my_other_sessions(shop: CurrentShop) -> dict[str, int]:
+    return {"revoked_sessions": revoke_other_auth_sessions(shop.id, shop.jti)}
+
+
+@app.get("/api/account/export")
+def export_my_account(shop: CurrentShop) -> JSONResponse:
+    data = export_user_account_data(shop.id)
+    if data is None:
+        raise HTTPException(404, "Không tìm thấy dữ liệu tài khoản.")
+    return JSONResponse(
+        content=data,
+        headers={
+            "Content-Disposition": 'attachment; filename="reviewpulse-account-data.json"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.delete("/api/account/reports")
+def clear_my_reports(shop: CurrentShop) -> dict[str, int]:
+    return {"deleted_reports": clear_user_reports(shop.id)}
+
+
+@app.post("/api/account/delete")
+def delete_my_account(inp: DeleteAccountInput, shop: CurrentShop) -> dict[str, bool]:
+    now = int(time.time())
+    window_end = now - now % 300 + 300
+    if not reserve_usage("acct_del", shop.id, now, window_end, 5):
+        raise HTTPException(
+            429,
+            "Quá nhiều yêu cầu xóa tài khoản. Vui lòng thử lại sau ít phút.",
+            headers={"Retry-After": str(window_end - now)},
+        )
+    if inp.confirm_email.casefold() != shop.email.casefold():
+        raise HTTPException(400, "Email xác nhận không khớp với tài khoản hiện tại.")
+    record = get_user_auth_record(shop.id)
+    if not record or not record.get("is_active", True):
+        raise HTTPException(404, "Không tìm thấy tài khoản.")
+    stored_hash = str(record.get("password_hash") or "")
+    is_google = record.get("google_sub") is not None or not stored_hash.startswith("$argon2")
+    if not is_google:
+        provided_pw = inp.current_password.get_secret_value() if inp.current_password else ""
+        if not provided_pw or not verify_password_constant_time(stored_hash, provided_pw):
+            raise HTTPException(401, "Mật khẩu hiện tại không đúng.")
+    if not delete_own_account(shop.id):
+        raise HTTPException(404, "Không tìm thấy tài khoản cần xóa.")
+    return {"deleted": True}
 
 
 @app.get("/api/billing/overview", response_model=BillingOverviewResponse)

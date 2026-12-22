@@ -10,6 +10,7 @@ import {
   fetchSessionsList,
   fetchSystemAnnouncement,
   runAnalysisStream,
+  updateSession,
 } from './api';
 import { ActionPlanSection } from './components/ActionPlanSection';
 import { AuthGate } from './components/AuthGate';
@@ -23,6 +24,7 @@ import { KpiCards } from './components/KpiCards';
 import { ProductIntelligenceStrip } from './components/ProductIntelligenceStrip';
 import { UiFeedbackProvider, useUiFeedback } from './components/UiFeedback';
 import type {
+  AccountSection,
   AnalysisResult,
   AnalyzePayload,
   HealthResponse,
@@ -61,6 +63,9 @@ const BillingView = lazy(() =>
 );
 const AdminConsoleView = lazy(() =>
   import('./components/AdminConsoleView').then((m) => ({ default: m.AdminConsoleView })),
+);
+const AccountSettingsView = lazy(() =>
+  import('./components/AccountSettingsView').then((m) => ({ default: m.AccountSettingsView })),
 );
 
 function LoadingSection() {
@@ -111,6 +116,10 @@ const TAB_META: Record<NavTab, { title: string; subtitle: string }> = {
   extension: {
     title: 'Tiện ích Chrome',
     subtitle: 'Gom nhiều trang đánh giá trực tiếp trên Shopee / TikTok Shop mà không cần xuất file',
+  },
+  account: {
+    title: 'Tài khoản & Cài đặt',
+    subtitle: 'Quản lý hồ sơ gian hàng, mật khẩu, phiên đăng nhập và quyền riêng tư dữ liệu',
   },
 };
 
@@ -168,11 +177,19 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
       ? 'overview'
       : requestedTab === 'extension'
         ? 'extension'
-        : isAdmin
-          ? 'admin'
-          : 'overview',
+        : requestedTab === 'account'
+          ? 'account'
+          : isAdmin
+            ? 'admin'
+            : 'overview',
   );
+  const [accountSection, setAccountSection] = useState<AccountSection>('profile');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const openAccount = (section: AccountSection = 'profile') => {
+    setAccountSection(section);
+    setActiveTab('account');
+  };
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [announcement, setAnnouncement] = useState<SystemAnnouncementResponse | null>(null);
@@ -372,7 +389,9 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
+        onOpenAccount={openAccount}
         email={shop.email}
+        displayName={shop.display_name}
         isAdmin={isAdmin}
         plan={shop.plan}
         pendingOrdersCount={pendingOrdersCount}
@@ -389,8 +408,12 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
           title={meta.title}
           subtitle={meta.subtitle}
           loading={loading}
+          email={shop.email}
+          displayName={shop.display_name}
+          accountActive={activeTab === 'account'}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onGoIngest={() => setActiveTab('ingest')}
+          onOpenAccount={() => openAccount('profile')}
         />
 
         <main className="mx-auto w-full max-w-[1400px] flex-1 space-y-5 px-4 py-5 sm:px-6">
@@ -662,6 +685,19 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
               )}
               {activeTab === 'alerts' && (
                 <AlertsView activeSessionId={result?.session_id} />
+              )}
+              {activeTab === 'account' && (
+                <AccountSettingsView
+                  initialSection={accountSection}
+                  onSectionChange={setAccountSection}
+                  onNavigateTab={setActiveTab}
+                  onReportsCleared={() => {
+                    setHistory([]);
+                    setRemaining([]);
+                    setResult(null);
+                  }}
+                  onAccountDeleted={() => updateSession(null)}
+                />
               )}
             </Suspense>
           </ErrorBoundary>

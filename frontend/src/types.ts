@@ -414,3 +414,42 @@ export interface AdminSystemSettings {
   banner_title: string;
   banner_message: string;
 }
+
+export type AccountSection = 'profile' | 'security' | 'data';
+
+export type PlatformChoice = 'Shopee' | 'TikTok Shop' | 'Lazada' | 'Tiki' | 'Đa sàn';
+
+export interface AccountProfile {
+  id: string;
+  email: string;
+  display_name: string;
+  primary_platform: PlatformChoice;
+  industry: string;
+  contact_phone: string;
+  created_at: string;
+  role: UserRole;
+  plan: PlanId;
+  plan_expires_at: number;
+  auth_provider: 'password' | 'google';
+  reports_count: number;
+  active_sessions_count: number;
+  extension_sessions_count: number;
+  alerts_enabled: boolean;
+  has_approved_orders: boolean;
+}
+
+export interface AccountProfileUpdateInput {
+  display_name: string;
+  primary_platform: PlatformChoice;
+  industry: string;
+  contact_phone: string;
+}
+
+export interface ActiveSessionItem {
+  session_ref: string;
+  scope: 'dashboard' | 'extension';
+  device_label: string;
+  created_at: number;
+  expires_at: number;
+  is_current: boolean;
+}

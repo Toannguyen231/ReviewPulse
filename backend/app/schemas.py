@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, PrivateAttr, SecretStr, model_validator
 
 ISSUE_CATEGORIES: list[str] = [
     "Chất lượng sản phẩm",
@@ -624,3 +624,70 @@ class AdminSystemSettings(BillingInput):
         if self.banner_enabled and not self.banner_message:
             raise ValueError("Vui lòng nhập nội dung thông báo trước khi bật thanh thông báo.")
         return self
+
+
+PlatformChoice = Literal["Shopee", "TikTok Shop", "Lazada", "Tiki", "Đa sàn"]
+
+
+class AccountInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    @model_validator(mode="after")
+    def reject_control_characters(self) -> "AccountInput":
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            if isinstance(value, str) and any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+                raise ValueError("Thông tin không được chứa ký tự điều khiển.")
+        return self
+
+
+class AccountProfileResponse(BaseModel):
+    id: str
+    email: str
+    display_name: str
+    primary_platform: PlatformChoice
+    industry: str
+    contact_phone: str
+    created_at: str
+    role: Literal["user", "admin"]
+    plan: Literal["free", "pro", "business"]
+    plan_expires_at: int
+    auth_provider: Literal["password", "google"]
+    reports_count: int
+    active_sessions_count: int
+    extension_sessions_count: int
+    alerts_enabled: bool
+    has_approved_orders: bool
+
+
+class AccountProfileUpdateInput(AccountInput):
+    display_name: str = Field(default="", max_length=80)
+    primary_platform: PlatformChoice = "Shopee"
+    industry: str = Field(default="", max_length=60)
+    contact_phone: str = Field(default="", max_length=20, pattern=r"^$|^[0-9+\-\s()]{8,20}$")
+
+
+class ChangePasswordInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    current_password: SecretStr
+    new_password: SecretStr
+
+
+class ActiveSessionItem(BaseModel):
+    session_ref: str
+    scope: Literal["dashboard", "extension"]
+    device_label: str
+    created_at: int
+    expires_at: int
+    is_current: bool
+
+
+class RevokeSessionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    session_ref: str = Field(min_length=16, max_length=64, pattern=r"^[a-f0-9]+$")
+
+
+class DeleteAccountInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    confirm_email: EmailStr
+    current_password: SecretStr | None = None

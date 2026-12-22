@@ -23,6 +23,7 @@ import {
   savedSession,
   sendEmailOtp,
   sessionExpired,
+  sessionUpdated,
   updateSession,
   verifySession,
   type AuthProviders,
@@ -102,7 +103,11 @@ export function AuthGate({ children }: AuthGateProps) {
       setVisible(false);
       setErrorMessage('Phiên đã hết hạn. Hãy đăng nhập lại để tiếp tục.');
     };
+    const syncSession = () => {
+      if (active) setSession(savedSession());
+    };
     window.addEventListener(sessionExpired, expire);
+    window.addEventListener(sessionUpdated, syncSession);
     const saved = savedSession();
     if (saved) {
       verifySession()
@@ -125,6 +130,7 @@ export function AuthGate({ children }: AuthGateProps) {
     return () => {
       active = false;
       window.removeEventListener(sessionExpired, expire);
+      window.removeEventListener(sessionUpdated, syncSession);
     };
   }, []);
 

@@ -1,4 +1,7 @@
 import type {
+  AccountProfile,
+  AccountProfileUpdateInput,
+  ActiveSessionItem,
   AdminAuditEntry,
   AdminCreateUserInput,
   AdminOverviewResponse,
@@ -35,6 +38,7 @@ export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().rep
 export interface Shop {
   id: string;
   email: string;
+  display_name?: string;
   role?: UserRole;
   plan?: PlanId;
   plan_expires_at?: number;
@@ -48,6 +52,7 @@ export interface LoginSession {
 
 const sessionKey = `reviewpulse.auth.v2:${API_BASE_URL}`;
 export const sessionExpired = 'reviewpulse:expired';
+export const sessionUpdated = 'reviewpulse:session-updated';
 export const quotaChanged = 'reviewpulse:quota-changed';
 export const adminStateChanged = 'reviewpulse:admin-updated';
 
@@ -80,6 +85,17 @@ export function updateSession(session: LoginSession | null) {
   current = session;
   if (session) sessionStorage.setItem(sessionKey, JSON.stringify(session));
   else sessionStorage.removeItem(sessionKey);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(sessionUpdated));
+  }
+}
+
+export function patchSessionUser(patch: Partial<Shop>) {
+  if (!current) return;
+  updateSession({
+    ...current,
+    user: { ...current.user, ...patch },
+  });
 }
 
 async function apiFetch(path: string, options?: RequestInit): Promise<Response> {
@@ -957,4 +973,122 @@ export function downloadAdminOrdersCsv(orders: BillingOrderItem[]): void {
     o.note,
   ]);
   triggerCsvDownload('reviewpulse-sao-ke-don-hang.csv', header, rows);
+}
+
+async function readApiError(response: Response, fallback: string): Promise<string> {
+  const body = await response.json().catch(() => ({}));
+  return typeof body?.detail === 'string' && body.detail.trim() ? body.detail : fallback;
+}
+
+export async function fetchAccountProfile(): Promise<AccountProfile> {
+  const response = await apiFetch('/account/profile');
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể tải hồ sơ tài khoản.'));
+  }
+  return response.json() as Promise<AccountProfile>;
+}
+
+export async function updateAccountProfile(
+  payload: AccountProfileUpdateInput,
+): Promise<AccountProfile> {
+  const response = await apiFetch('/account/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể cập nhật hồ sơ shop.'));
+  }
+  return response.json() as Promise<AccountProfile>;
+}
+
+export async function changeAccountPassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<LoginSession> {
+  const response = await apiFetch('/account/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể đổi mật khẩu.'));
+  }
+  return response.json() as Promise<LoginSession>;
+}
+
+export async function fetchAccountSessions(): Promise<ActiveSessionItem[]> {
+  const response = await apiFetch('/account/sessions');
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể tải danh sách phiên đăng nhập.'));
+  }
+  return response.json() as Promise<ActiveSessionItem[]>;
+}
+
+export async function revokeAccountSession(sessionRef: string): Promise<void> {
+  const response = await apiFetch('/account/sessions/revoke', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_ref: sessionRef }),
+  });
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể thu hồi phiên đăng nhập.'));
+  }
+}
+
+export async function revokeOtherAccountSessions(): Promise<{ revoked_sessions: number }> {
+  const response = await apiFetch('/account/sessions/revoke-others', {
+    method: 'POST',
+  });
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể đăng xuất các thiết bị khác.'));
+  }
+  return response.json() as Promise<{ revoked_sessions: number }>;
+}
+
+export async function downloadAccountDataExport(): Promise<void> {
+  const response = await apiFetch('/account/export');
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể xuất dữ liệu tài khoản.'));
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'reviewpulse-account-data.json';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function clearAllAccountReports(): Promise<{ deleted_reports: number }> {
+  const response = await apiFetch('/account/reports', { method: 'DELETE' });
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể xóa kho báo cáo.'));
+  }
+  return response.json() as Promise<{ deleted_reports: number }>;
+}
+
+export async function deleteOwnAccount(
+  confirmEmail: string,
+  currentPassword?: string,
+): Promise<void> {
+  const payload: { confirm_email: string; current_password?: string } = {
+    confirm_email: confirmEmail.trim(),
+  };
+  if (currentPassword) {
+    payload.current_password = currentPassword;
+  }
+  const response = await apiFetch('/account/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể xóa tài khoản.'));
+  }
 }

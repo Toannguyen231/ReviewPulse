@@ -10,6 +10,7 @@ export type NavTab =
   | 'history'
   | 'extension'
   | 'billing'
+  | 'account'
   | 'admin';
 
 export type PlatformId = 'Shopee' | 'TikTok Shop' | 'Lazada' | 'Tiki' | 'Đa sàn';

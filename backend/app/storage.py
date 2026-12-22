@@ -10,7 +10,7 @@ import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator, Literal
 
 import psycopg
 from psycopg import sql
@@ -135,6 +135,10 @@ def init_db() -> None:
             db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan_expires_at BIGINT NOT NULL DEFAULT 0")
             db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active INTEGER NOT NULL DEFAULT 1")
             db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_note TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS primary_platform TEXT NOT NULL DEFAULT 'Shopee'")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS industry TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS contact_phone TEXT NOT NULL DEFAULT ''")
         else:
             existing_user_cols = {c["name"] for c in db.execute("PRAGMA table_info(users)").fetchall()}
             if "google_sub" not in existing_user_cols:
@@ -149,14 +153,37 @@ def init_db() -> None:
                 db.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
             if "admin_note" not in existing_user_cols:
                 db.execute("ALTER TABLE users ADD COLUMN admin_note TEXT NOT NULL DEFAULT ''")
+            if "display_name" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+            if "primary_platform" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN primary_platform TEXT NOT NULL DEFAULT 'Shopee'")
+            if "industry" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN industry TEXT NOT NULL DEFAULT ''")
+            if "contact_phone" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN contact_phone TEXT NOT NULL DEFAULT ''")
 
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS google_subject ON users(google_sub)")
         db.execute("""
             CREATE TABLE IF NOT EXISTS auth_sessions (
                 jti TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                expires_at BIGINT NOT NULL
+                expires_at BIGINT NOT NULL,
+                scope TEXT NOT NULL DEFAULT 'dashboard',
+                device_label TEXT NOT NULL DEFAULT '',
+                created_at BIGINT NOT NULL DEFAULT 0
             )
         """)
+        if db.postgres:
+            db.execute("ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'dashboard'")
+            db.execute("ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS device_label TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE auth_sessions ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0")
+        else:
+            existing_sess_cols = {c["name"] for c in db.execute("PRAGMA table_info(auth_sessions)").fetchall()}
+            if "scope" not in existing_sess_cols:
+                db.execute("ALTER TABLE auth_sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'dashboard'")
+            if "device_label" not in existing_sess_cols:
+                db.execute("ALTER TABLE auth_sessions ADD COLUMN device_label TEXT NOT NULL DEFAULT ''")
+            if "created_at" not in existing_sess_cols:
+                db.execute("ALTER TABLE auth_sessions ADD COLUMN created_at BIGINT NOT NULL DEFAULT 0")
         db.execute("""
             CREATE TABLE IF NOT EXISTS collection_submissions (
                 session_id TEXT PRIMARY KEY, lease TEXT NOT NULL, expires_at BIGINT NOT NULL
@@ -290,6 +317,7 @@ def _normalize_user_row(row: Any) -> dict[str, Any]:
     return {
         "id": str(data["id"]),
         "email": email,
+        "display_name": str(data.get("display_name") or ""),
         "password_hash": str(data.get("password_hash") or ""),
         "role": role,
         "plan": plan,
@@ -310,7 +338,8 @@ def create_user(email: str, password_hash: str) -> dict[str, Any] | None:
         if not inserted.rowcount:
             return None
         row = db.execute(
-            "SELECT id, email, password_hash, role, plan, plan_expires_at, is_active FROM users WHERE id = ?",
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active
+               FROM users WHERE id = ?""",
             (user_id,),
         ).fetchone()
         return _normalize_user_row(row) if row else None
@@ -319,7 +348,7 @@ def create_user(email: str, password_hash: str) -> dict[str, Any] | None:
 def find_user(email: str) -> dict[str, Any] | None:
     with _connect() as db:
         row = db.execute(
-            """SELECT id, email, password_hash, role, plan, plan_expires_at, is_active, google_sub
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active, google_sub
                FROM users WHERE email = ?""",
             (email,),
         ).fetchone()
@@ -332,10 +361,24 @@ def find_user(email: str) -> dict[str, Any] | None:
 def get_user_by_id(user_id: str) -> dict[str, Any] | None:
     with _connect() as db:
         row = db.execute(
-            "SELECT id, email, password_hash, role, plan, plan_expires_at, is_active FROM users WHERE id = ?",
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active
+               FROM users WHERE id = ?""",
             (user_id,),
         ).fetchone()
         return _normalize_user_row(row) if row else None
+
+
+def get_user_auth_record(user_id: str) -> dict[str, Any] | None:
+    """Internal helper for credential verification inside authenticated account endpoints."""
+    with _connect() as db:
+        row = db.execute(
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active, google_sub
+               FROM users WHERE id = ?""",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return None
+        return {**_normalize_user_row(row), "google_sub": row["google_sub"]}
 
 
 def find_or_create_oauth_user(email: str, subject: str, allow_signup: bool) -> dict[str, Any] | None:
@@ -355,7 +398,7 @@ def find_or_create_oauth_user(email: str, subject: str, allow_signup: bool) -> d
                 (uuid.uuid4().hex, email, _now(), subject),
             )
         row = db.execute(
-            """SELECT id, email, password_hash, role, plan, plan_expires_at, is_active FROM users
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active FROM users
                WHERE google_sub = ? AND email = ?""",
             (subject, email),
         ).fetchone()
@@ -367,13 +410,29 @@ def update_user_password(email: str, password_hash: str) -> dict[str, Any] | Non
     with _connect() as db:
         row = db.execute(
             """UPDATE users SET password_hash = ? WHERE email = ? AND is_active = 1 AND google_sub IS NULL
-               RETURNING id, email, password_hash, role, plan, plan_expires_at, is_active""",
+               RETURNING id, email, display_name, password_hash, role, plan, plan_expires_at, is_active""",
             (password_hash, email),
         ).fetchone()
         if not row:
             return None
         db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (row["id"],))
         db.execute("DELETE FROM verification_codes WHERE user_id = ?", (row["id"],))
+        return _normalize_user_row(row)
+
+
+def change_user_password(user_id: str, expected_old_hash: str, new_password_hash: str) -> dict[str, Any] | None:
+    """Atomically rotate a password account's hash and revoke all earlier sessions & pair codes."""
+    with _connect() as db:
+        row = db.execute(
+            """UPDATE users SET password_hash = ?
+               WHERE id = ? AND is_active = 1 AND google_sub IS NULL AND password_hash = ?
+               RETURNING id, email, display_name, password_hash, role, plan, plan_expires_at, is_active""",
+            (new_password_hash, user_id, expected_old_hash),
+        ).fetchone()
+        if not row:
+            return None
+        db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM verification_codes WHERE user_id = ?", (user_id,))
         return _normalize_user_row(row)
 
 
@@ -443,7 +502,8 @@ def consume_extension_pair_code(code_hash: str) -> dict[str, Any] | None:
         if not row or not row["user_id"]:
             return None
         user = db.execute(
-            "SELECT id, email, password_hash, role, plan, plan_expires_at, is_active FROM users WHERE id = ?",
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active
+               FROM users WHERE id = ?""",
             (row["user_id"],),
         ).fetchone()
         if not user:
@@ -452,10 +512,20 @@ def consume_extension_pair_code(code_hash: str) -> dict[str, Any] | None:
         return norm if norm["is_active"] else None
 
 
-def start_auth_session(user_id: str, jti: str, expires_at: int, expected_hash: str) -> bool:
+def start_auth_session(
+    user_id: str,
+    jti: str,
+    expires_at: int,
+    expected_hash: str,
+    *,
+    scope: str = "dashboard",
+    device_label: str = "",
+) -> bool:
     """A pending sign-in must not survive a concurrent password reset or account lock."""
+    now = int(time.time())
+    safe_scope = "extension" if scope == "extension" else "dashboard"
     with _connect() as db:
-        db.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (int(time.time()),))
+        db.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (now,))
         row = db.execute(
             "SELECT password_hash FROM users WHERE id = ? AND is_active = 1"
             + (" FOR UPDATE" if db.postgres else ""),
@@ -463,15 +533,18 @@ def start_auth_session(user_id: str, jti: str, expires_at: int, expected_hash: s
         ).fetchone()
         if not row or row["password_hash"] != expected_hash:
             return False
-        db.execute("INSERT INTO auth_sessions (jti,user_id,expires_at) VALUES (?,?,?)",
-                   (jti, user_id, expires_at))
+        db.execute(
+            """INSERT INTO auth_sessions (jti, user_id, expires_at, scope, device_label, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (jti, user_id, expires_at, safe_scope, device_label[:64], now),
+        )
         return True
 
 
 def session_user(user_id: str, jti: str) -> dict[str, Any] | None:
     with _connect() as db:
         row = db.execute(
-            """SELECT users.id, users.email, users.password_hash, users.role,
+            """SELECT users.id, users.email, users.display_name, users.password_hash, users.role,
                       users.plan, users.plan_expires_at, users.is_active
                FROM users JOIN auth_sessions ON users.id = auth_sessions.user_id
                WHERE users.id = ? AND auth_sessions.jti = ? AND auth_sessions.expires_at > ?""",
@@ -492,6 +565,207 @@ def end_auth_session(user_id: str, jti: str) -> None:
     with _connect() as db:
         db.execute("DELETE FROM auth_sessions WHERE user_id = ? AND jti = ?", (user_id, jti))
         db.execute("DELETE FROM verification_codes WHERE user_id = ? AND purpose = 'ext_pair'", (user_id,))
+
+
+def _account_profile_in_tx(db: Database, user_id: str) -> dict[str, Any] | None:
+    now = int(time.time())
+    row = db.execute(
+        """SELECT id, email, display_name, primary_platform, industry, contact_phone,
+                  created_at, role, plan, plan_expires_at, is_active, google_sub, password_hash
+           FROM users WHERE id = ?""",
+        (user_id,),
+    ).fetchone()
+    if not row:
+        return None
+    norm = _normalize_user_row(row)
+    if not norm["is_active"]:
+        return None
+    is_google = row["google_sub"] is not None or str(row["password_hash"]) == "!google-oauth-only"
+    counts = db.execute(
+        """SELECT
+               (SELECT COUNT(*) FROM analysis_sessions WHERE user_id = ?) AS reports_count,
+               (SELECT COUNT(*) FROM auth_sessions WHERE user_id = ? AND expires_at > ?) AS active_sessions_count,
+               (SELECT COUNT(*) FROM auth_sessions WHERE user_id = ? AND scope = 'extension' AND expires_at > ?) AS extension_sessions_count,
+               (SELECT COALESCE(enabled, 0) FROM alert_settings WHERE user_id = ?) AS alerts_enabled,
+               (SELECT COUNT(*) FROM billing_orders WHERE user_id = ? AND status = 'approved') AS approved_orders_count""",
+        (user_id, user_id, now, user_id, now, user_id, user_id),
+    ).fetchone()
+    platform = str(row["primary_platform"] or "Shopee")
+    if platform not in ("Shopee", "TikTok Shop", "Lazada", "Tiki", "Đa sàn"):
+        platform = "Shopee"
+    return {
+        "id": norm["id"],
+        "email": norm["email"],
+        "display_name": str(row["display_name"] or ""),
+        "primary_platform": platform,
+        "industry": str(row["industry"] or ""),
+        "contact_phone": str(row["contact_phone"] or ""),
+        "created_at": str(row["created_at"] or ""),
+        "role": norm["role"],
+        "plan": norm["plan"],
+        "plan_expires_at": norm["plan_expires_at"],
+        "auth_provider": "google" if is_google else "password",
+        "reports_count": int(counts["reports_count"] or 0) if counts else 0,
+        "active_sessions_count": int(counts["active_sessions_count"] or 0) if counts else 0,
+        "extension_sessions_count": int(counts["extension_sessions_count"] or 0) if counts else 0,
+        "alerts_enabled": bool(counts["alerts_enabled"]) if counts else False,
+        "has_approved_orders": bool(counts and int(counts["approved_orders_count"] or 0) > 0),
+    }
+
+
+def get_account_profile(user_id: str) -> dict[str, Any] | None:
+    with _connect() as db:
+        return _account_profile_in_tx(db, user_id)
+
+
+def update_account_profile(
+    user_id: str,
+    *,
+    display_name: str,
+    primary_platform: str,
+    industry: str,
+    contact_phone: str,
+) -> dict[str, Any] | None:
+    with _connect() as db:
+        updated = db.execute(
+            """UPDATE users
+               SET display_name = ?, primary_platform = ?, industry = ?, contact_phone = ?
+               WHERE id = ? AND is_active = 1""",
+            (display_name, primary_platform, industry, contact_phone, user_id),
+        )
+        if not updated.rowcount:
+            return None
+        return _account_profile_in_tx(db, user_id)
+
+
+def list_user_auth_sessions(user_id: str) -> list[dict[str, Any]]:
+    now = int(time.time())
+    with _connect() as db:
+        db.execute("DELETE FROM auth_sessions WHERE user_id = ? AND expires_at <= ?", (user_id, now))
+        rows = db.execute(
+            """SELECT jti, scope, device_label, created_at, expires_at
+               FROM auth_sessions
+               WHERE user_id = ? AND expires_at > ?
+               ORDER BY created_at DESC, expires_at DESC""",
+            (user_id, now),
+        ).fetchall()
+        return [
+            {
+                "jti": str(r["jti"]),
+                "scope": "extension" if r["scope"] == "extension" else "dashboard",
+                "device_label": str(r["device_label"] or "Trình duyệt web"),
+                "created_at": int(r["created_at"] or 0),
+                "expires_at": int(r["expires_at"] or 0),
+            }
+            for r in rows
+        ]
+
+
+def revoke_user_auth_session_by_ref(
+    user_id: str,
+    target_ref: str,
+    ref_fn: Callable[[str], str],
+    *,
+    current_jti: str,
+) -> Literal["revoked", "current", "not_found"]:
+    now = int(time.time())
+    with _connect() as db:
+        rows = db.execute(
+            "SELECT jti FROM auth_sessions WHERE user_id = ? AND expires_at > ?",
+            (user_id, now),
+        ).fetchall()
+        matched_jti = ""
+        for row in rows:
+            candidate = str(row["jti"])
+            if hmac.compare_digest(ref_fn(candidate), target_ref):
+                matched_jti = candidate
+                break
+        if not matched_jti:
+            return "not_found"
+        if hmac.compare_digest(matched_jti, current_jti):
+            return "current"
+        deleted = db.execute(
+            "DELETE FROM auth_sessions WHERE user_id = ? AND jti = ?",
+            (user_id, matched_jti),
+        )
+        return "revoked" if deleted.rowcount else "not_found"
+
+
+def revoke_other_auth_sessions(user_id: str, current_jti: str) -> int:
+    with _connect() as db:
+        deleted = db.execute(
+            "DELETE FROM auth_sessions WHERE user_id = ? AND jti <> ?",
+            (user_id, current_jti),
+        )
+        db.execute("DELETE FROM verification_codes WHERE user_id = ? AND purpose = 'ext_pair'", (user_id,))
+        return int(deleted.rowcount or 0)
+
+
+def clear_user_reports(user_id: str) -> int:
+    with _connect() as db:
+        deleted = db.execute("DELETE FROM analysis_sessions WHERE user_id = ?", (user_id,))
+        return int(deleted.rowcount or 0)
+
+
+def export_user_account_data(user_id: str) -> dict[str, Any] | None:
+    profile = get_account_profile(user_id)
+    if not profile:
+        return None
+    raw_alert = get_alert_settings_raw(user_id)
+    masked_alert = {
+        "enabled": bool(raw_alert.get("enabled", False)),
+        "channel": raw_alert.get("channel", "telegram"),
+        "telegram_bot_token_masked": mask_secret_token(str(raw_alert.get("telegram_bot_token", ""))),
+        "telegram_chat_id": str(raw_alert.get("telegram_chat_id", "")),
+        "webhook_url": str(raw_alert.get("webhook_url", "")),
+        "negative_pct_threshold": float(raw_alert.get("negative_pct_threshold", 25.0)),
+        "min_negative_reviews": int(raw_alert.get("min_negative_reviews", 3)),
+        "logs": [item.model_dump() for item in list_alert_logs(user_id, limit=50)],
+    }
+    return {
+        "exported_at": _now(),
+        "profile": profile,
+        "reports": list_sessions_db(user_id, limit=MAX_STORED_SESSIONS),
+        "alerts": masked_alert,
+    }
+
+
+def delete_own_account(user_id: str) -> bool:
+    """Allow non-admin shops without approved accounting orders to permanently delete their own account."""
+    with _billing_write() as db:
+        user = _locked_user(db, user_id)
+        if not user:
+            return False
+        if user["role"] == "admin":
+            raise BillingConflict("Tài khoản Quản trị viên hệ thống được bảo vệ, không thể tự xóa.")
+        approved = db.execute(
+            "SELECT COUNT(*) AS cnt FROM billing_orders WHERE user_id = ? AND status = 'approved'",
+            (user_id,),
+        ).fetchone()
+        if approved and int(approved["cnt"] or 0) > 0:
+            raise BillingConflict(
+                "Tài khoản đã có đơn thanh toán đã duyệt cần lưu trữ kế toán. "
+                "Hãy xóa báo cáo hoặc liên hệ hỗ trợ để khóa tài khoản."
+            )
+        pending_promos = db.execute(
+            "SELECT promo_code FROM billing_orders WHERE user_id = ? AND status = 'pending' AND promo_code <> ''",
+            (user_id,),
+        ).fetchall()
+        for p in pending_promos:
+            db.execute(
+                "UPDATE promo_codes SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE code = ?",
+                (p["promo_code"],),
+            )
+        db.execute("DELETE FROM billing_orders WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM promo_redemptions WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM usage_counters WHERE subject = ?", (user_id,))
+        db.execute("DELETE FROM verification_codes WHERE user_id = ? OR target = ?", (user_id, user["email"]))
+        db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM alert_logs WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM alert_settings WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM analysis_sessions WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        return True
 
 
 @contextmanager

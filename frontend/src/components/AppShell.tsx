@@ -1,32 +1,46 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   BellRing,
   Camera,
+  ChevronsUpDown,
   Chrome,
+  CreditCard,
   GitCompareArrows,
   History,
   LogOut,
   Menu,
   MessageSquareText,
+  Settings,
   ShieldCheck,
-  CreditCard,
   UploadCloud,
   X,
 } from 'lucide-react';
-import type { HealthResponse, PlanId } from '../types';
+import type { AccountSection, HealthResponse, PlanId } from '../types';
 import { useDailyQuota } from '../useDailyQuota';
+import { planName } from '../utils/billing';
 import { QuotaCard } from './QuotaCard';
 import type { NavTab } from '../utils/analytics';
 
+function accountInitials(displayName: string | undefined, email: string): string {
+  const source = (displayName?.trim() || email || 'RP').trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
 interface SidebarProps {
   email: string;
+  displayName?: string;
   isAdmin: boolean;
   plan?: PlanId;
   pendingOrdersCount?: number;
   onSignOut: () => void;
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  onOpenAccount: (section?: AccountSection) => void;
   historyCount: number;
   hasLiveResult: boolean;
   health: HealthResponse | null;
@@ -46,12 +60,14 @@ interface NavItemConfig {
 
 export function Sidebar({
   email,
+  displayName,
   isAdmin,
   plan,
   pendingOrdersCount = 0,
   onSignOut,
   activeTab,
   onSelectTab,
+  onOpenAccount,
   historyCount,
   hasLiveResult,
   health,
@@ -59,6 +75,32 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const usage = useDailyQuota();
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const resolvedLabel = displayName?.trim() || email;
+  const initials = accountInitials(displayName, email);
+  const resolvedPlanLabel = isAdmin ? 'Quản trị viên' : `Gói ${planName[plan ?? 'free']}`;
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [accountMenuOpen]);
 
   const mainNav: NavItemConfig[] = [
     {
@@ -144,7 +186,14 @@ export function Sidebar({
   }
 
   const handleSelect = (tab: NavTab) => {
+    setAccountMenuOpen(false);
     onSelectTab(tab);
+    onCloseMobile();
+  };
+
+  const handleOpenAccount = (section: AccountSection = 'profile') => {
+    setAccountMenuOpen(false);
+    onOpenAccount(section);
     onCloseMobile();
   };
 
@@ -259,14 +308,123 @@ export function Sidebar({
       <QuotaCard {...usage} health={health} currentPlan={plan}
         onUpgrade={isAdmin ? undefined : () => handleSelect('billing')} />
 
-      <div className="flex items-center gap-2 border-t border-slate-200 px-4 py-3">
-        <div className="min-w-0 flex-1">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{isAdmin ? 'Quản trị viên' : 'Tài khoản shop'}</p>
-          <p title={email} className="truncate text-sm font-medium text-slate-800">{email}</p>
-        </div>
-        <button type="button" onClick={onSignOut} aria-label="Đăng xuất" title="Đăng xuất"
-          className="rounded-lg p-2 text-slate-600 hover:bg-red-50 hover:text-red-700">
-          <LogOut className="h-4 w-4" aria-hidden="true" />
+      <div ref={menuContainerRef} className="relative border-t border-slate-200 p-2.5">
+        {accountMenuOpen && (
+          <div
+            role="menu"
+            aria-label="Menu tài khoản"
+            className="animate-rp-modal absolute right-2.5 bottom-full left-2.5 z-40 mb-2 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
+          >
+            <div className="border-b border-slate-100 bg-slate-50/70 px-3.5 py-2.5">
+              <p className="truncate text-xs font-bold text-slate-900">{resolvedLabel}</p>
+              <p className="truncate text-[11px] text-slate-500">{email}</p>
+              <span
+                className={`mt-1.5 inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  isAdmin
+                    ? 'bg-slate-900 text-white'
+                    : plan === 'business'
+                      ? 'bg-amber-100 text-amber-900'
+                      : plan === 'pro'
+                        ? 'bg-blue-100 text-[var(--color-primary)]'
+                        : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {resolvedPlanLabel}
+              </span>
+            </div>
+
+            <div className="space-y-0.5 p-1.5">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => handleOpenAccount('profile')}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-[var(--color-primary)]"
+              >
+                <Settings className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+                <span>Hồ sơ &amp; Cài đặt</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => handleOpenAccount('security')}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-[var(--color-primary)]"
+              >
+                <ShieldCheck className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+                <span>Bảo mật &amp; Phiên đăng nhập</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => handleSelect(isAdmin ? 'admin' : 'billing')}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-[var(--color-primary)]"
+              >
+                <CreditCard className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+                <span>{isAdmin ? 'Quản trị hệ thống' : 'Gói & thanh toán'}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => handleSelect('alerts')}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-[var(--color-primary)]"
+              >
+                <BellRing className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+                <span>Cảnh báo Telegram</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => handleSelect('extension')}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-[var(--color-primary)]"
+              >
+                <Chrome className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+                <span>Tiện ích trình duyệt</span>
+              </button>
+            </div>
+
+            <div className="border-t border-slate-100 p-1.5">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  onSignOut();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-red-700 hover:bg-red-50"
+              >
+                <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Đăng xuất</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setAccountMenuOpen((open) => !open)}
+          aria-expanded={accountMenuOpen}
+          aria-haspopup="menu"
+          aria-label="Mở menu tài khoản và cài đặt"
+          className={`flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors ${
+            accountMenuOpen || activeTab === 'account'
+              ? 'bg-blue-50 text-[var(--color-primary)] ring-1 ring-blue-200/80'
+              : 'hover:bg-slate-100'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs font-bold text-white"
+          >
+            {initials}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span title={resolvedLabel} className="block truncate text-sm font-semibold text-slate-900">
+              {resolvedLabel}
+            </span>
+            <span className="block truncate text-[11px] font-medium text-slate-500">
+              {resolvedPlanLabel}
+            </span>
+          </span>
+          <ChevronsUpDown className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
         </button>
       </div>
     </div>
@@ -305,17 +463,28 @@ interface TopbarProps {
   title: string;
   subtitle: string;
   loading: boolean;
+  email: string;
+  displayName?: string;
+  accountActive: boolean;
   onOpenMobileMenu: () => void;
   onGoIngest: () => void;
+  onOpenAccount: () => void;
 }
 
 export function Topbar({
   title,
   subtitle,
   loading,
+  email,
+  displayName,
+  accountActive,
   onOpenMobileMenu,
   onGoIngest,
+  onOpenAccount,
 }: TopbarProps) {
+  const initials = accountInitials(displayName, email);
+  const label = displayName?.trim() || email;
+
   return (
     <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
       <div className="flex items-center justify-between gap-2 px-4 py-3 sm:gap-3 sm:px-6">
@@ -336,15 +505,36 @@ export function Topbar({
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={onGoIngest}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-900 disabled:opacity-60 sm:px-3.5 sm:text-sm"
-        >
-          <UploadCloud className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span className="whitespace-nowrap">Nạp dữ liệu</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={onGoIngest}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-900 disabled:opacity-60 sm:px-3.5 sm:text-sm"
+          >
+            <UploadCloud className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="whitespace-nowrap">Nạp dữ liệu</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAccount}
+            aria-label="Trang cá nhân và cài đặt"
+            title={`Hồ sơ & Cài đặt — ${label}`}
+            className={`inline-flex shrink-0 items-center gap-2 rounded-lg border px-1.5 py-1 text-xs font-semibold transition-colors sm:pr-2.5 ${
+              accountActive
+                ? 'border-blue-300 bg-blue-50 text-[var(--color-primary)]'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--color-primary)] text-[11px] font-bold text-white"
+            >
+              {initials}
+            </span>
+            <span className="hidden max-w-[112px] truncate sm:inline">{label}</span>
+          </button>
+        </div>
       </div>
     </header>
   );

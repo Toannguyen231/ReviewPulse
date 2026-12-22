@@ -78,6 +78,58 @@ def validate_and_normalize_email(raw_email: str) -> str:
         raise HTTPException(422, "Địa chỉ email không hợp lệ.") from exc
 
 
+def parse_device_label(user_agent: str | None) -> str:
+    """Safely map untrusted User-Agent headers onto a compact allowlisted label."""
+    ua = (user_agent or "").lower()
+    if "edg/" in ua or "edge/" in ua:
+        browser = "Edge"
+    elif "firefox/" in ua:
+        browser = "Firefox"
+    elif "chrome/" in ua or "chromium/" in ua:
+        browser = "Chrome"
+    elif "safari/" in ua:
+        browser = "Safari"
+    else:
+        browser = "Trình duyệt web"
+
+    if "windows" in ua:
+        os_name = "Windows"
+    elif "android" in ua:
+        os_name = "Android"
+    elif "iphone" in ua or "ipad" in ua or "ios" in ua:
+        os_name = "iOS"
+    elif "mac os x" in ua or "macintosh" in ua:
+        os_name = "macOS"
+    elif "linux" in ua:
+        os_name = "Linux"
+    else:
+        os_name = ""
+
+    return f"{browser} · {os_name}" if os_name else browser
+
+
+def session_ref_for_jti(jti: str) -> str:
+    """Opaque HMAC-derived session identifier so raw JWT `jti` values never leave the server."""
+    return hmac.digest(
+        signing_key().encode("utf-8"),
+        f"session_ref:{jti}".encode("utf-8"),
+        "sha256",
+    ).hex()[:24]
+
+
+def verify_password_constant_time(stored_hash: str, candidate: str) -> bool:
+    if len(candidate) > 128:
+        return False
+    is_argon = stored_hash.startswith("$argon2")
+    target = stored_hash if is_argon else _dummy_hash
+    try:
+        with _hash_slots:
+            _hasher.verify(target, candidate)
+    except (VerificationError, InvalidHashError):
+        return False
+    return is_argon
+
+
 def hash_password_checked(password: str) -> str:
     _validate_password_policy(password)
     with _hash_slots:
@@ -161,6 +213,7 @@ class AuthProvidersResponse(BaseModel):
 class Shop(BaseModel):
     id: str
     email: str
+    display_name: str = ""
     role: Literal["user", "admin"] = "user"
     plan: Literal["free", "pro", "business"] = "free"
     plan_expires_at: int = 0
@@ -178,10 +231,16 @@ class TokenResponse(BaseModel):
 
 
 def _issue_token_for_user(
-    user: dict[str, object], *, extension: bool = False, signed_in: bool = False, remember_device: bool = False,
+    user: dict[str, object],
+    *,
+    extension: bool = False,
+    signed_in: bool = False,
+    remember_device: bool = False,
+    device_label: str = "",
 ) -> TokenResponse:
     user_id = str(user["id"])
     email = str(user["email"])
+    display_name = str(user.get("display_name") or "")
     if not user.get("is_active"):
         raise HTTPException(403, "Tài khoản này đã bị tạm khóa.")
     role = "admin" if signed_in and not extension and user.get("role") == "admin" else "user"
@@ -194,6 +253,7 @@ def _issue_token_for_user(
     now = int(time.time())
     expires_at = now + (7 * 86400 if extension and remember_device else TOKEN_LIFETIME)
     jti = secrets.token_urlsafe(24)
+    scope = "extension" if extension else "dashboard"
     token = jwt.encode(
         {
             "iss": ISSUER,
@@ -202,13 +262,20 @@ def _issue_token_for_user(
             "jti": jti,
             "iat": now,
             "exp": expires_at,
-            "scope": "extension" if extension else "dashboard",
+            "scope": scope,
             "owner": role == "admin",
         },
         signing_key(),
         algorithm="HS256",
     )
-    if not storage.start_auth_session(user_id, jti, expires_at, str(user["password_hash"])):
+    if not storage.start_auth_session(
+        user_id,
+        jti,
+        expires_at,
+        str(user["password_hash"]),
+        scope=scope,
+        device_label=device_label,
+    ):
         raise _unauthorized()
     return TokenResponse(
         access_token=token,
@@ -216,11 +283,18 @@ def _issue_token_for_user(
         user=Shop(
             id=user_id,
             email=email,
+            display_name=display_name,
             role=role,
             plan=plan,
             plan_expires_at=plan_expires_at,
         ),
     )
+
+
+def issue_rotated_token_for_user(
+    user: dict[str, object], *, keep_admin: bool, device_label: str,
+) -> TokenResponse:
+    return _issue_token_for_user(user, signed_in=keep_admin, device_label=device_label)
 
 
 def _unauthorized() -> HTTPException:
@@ -260,6 +334,7 @@ def current_shop(
     return AuthSession(
         id=str(user["id"]),
         email=str(user["email"]),
+        display_name=str(user.get("display_name") or ""),
         role="admin" if owner else "user",
         plan=user["plan"],
         plan_expires_at=int(user.get("plan_expires_at") or 0),
@@ -361,7 +436,7 @@ def send_otp(data: SendOtpInput, background_tasks: BackgroundTasks) -> SendOtpRe
 
 
 @router.post("/register", status_code=201)
-def register(data: RegisterCredentials) -> TokenResponse:
+def register(data: RegisterCredentials, request: Request) -> TokenResponse:
     email = data.email.casefold()
     _require_email_signup(email)
     password = data.password.get_secret_value()
@@ -386,11 +461,14 @@ def register(data: RegisterCredentials) -> TokenResponse:
     created = storage.create_user(email, password_hash)
     if not created:
         raise HTTPException(409, "Email đã được đăng ký. Vui lòng đăng nhập.")
-    return _issue_token_for_user(created)
+    return _issue_token_for_user(
+        created,
+        device_label=parse_device_label(request.headers.get("user-agent")),
+    )
 
 
 @router.post("/login")
-def login(data: Credentials) -> TokenResponse:
+def login(data: Credentials, request: Request) -> TokenResponse:
     email_key = data.email.casefold()
     now = int(time.time())
     window_end = now - now % 300 + 300
@@ -404,27 +482,22 @@ def login(data: Credentials) -> TokenResponse:
     user = storage.find_user(email_key)
     password = data.password.get_secret_value()
     invalid = HTTPException(401, "Email hoặc mật khẩu không đúng.")
-    if len(password) > 128:
-        raise invalid
-    stored_hash = (
-        str(user["password_hash"])
-        if (user and str(user.get("password_hash", "")).startswith("$argon2"))
-        else _dummy_hash
-    )
-    try:
-        with _hash_slots:
-            _hasher.verify(stored_hash, password)
-    except (VerificationError, InvalidHashError):
-        raise invalid from None
-    if not user or not str(user.get("password_hash", "")).startswith("$argon2"):
+    stored_hash = str(user.get("password_hash", "")) if user else ""
+    if not verify_password_constant_time(stored_hash, password) or not user:
         raise invalid
     if not user.get("is_active", True):
         raise HTTPException(403, "Tài khoản này đã bị tạm khóa. Vui lòng liên hệ Quản trị viên.")
-    return _issue_token_for_user(user, extension=data.for_extension, signed_in=True, remember_device=data.remember_device)
+    return _issue_token_for_user(
+        user,
+        extension=data.for_extension,
+        signed_in=True,
+        remember_device=data.remember_device,
+        device_label=parse_device_label(request.headers.get("user-agent")),
+    )
 
 
 @router.post("/google", response_model=TokenResponse)
-def google_login(data: GoogleLoginInput) -> TokenResponse:
+def google_login(data: GoogleLoginInput, request: Request) -> TokenResponse:
     client_id = get_google_client_id()
     if not client_id:
         raise HTTPException(
@@ -472,11 +545,15 @@ def google_login(data: GoogleLoginInput) -> TokenResponse:
         raise HTTPException(409, "Email đã có tài khoản khác. Hãy thử đăng nhập bằng mật khẩu hoặc chọn Quên mật khẩu.")
     if not user.get("is_active", True):
         raise HTTPException(403, "Tài khoản này đã bị tạm khóa. Vui lòng liên hệ Quản trị viên.")
-    return _issue_token_for_user(user, signed_in=True)
+    return _issue_token_for_user(
+        user,
+        signed_in=True,
+        device_label=parse_device_label(request.headers.get("user-agent")),
+    )
 
 
 @router.post("/reset-password", response_model=TokenResponse)
-def reset_password(data: ResetPasswordInput) -> TokenResponse:
+def reset_password(data: ResetPasswordInput, request: Request) -> TokenResponse:
     email = data.email.casefold()
     new_password = data.new_password.get_secret_value()
     _validate_password_policy(new_password)
@@ -499,7 +576,10 @@ def reset_password(data: ResetPasswordInput) -> TokenResponse:
         raise HTTPException(400, "Không thể đặt lại mật khẩu cho địa chỉ email này.")
     if not updated.get("is_active", True):
         raise HTTPException(403, "Tài khoản này đã bị tạm khóa. Vui lòng liên hệ Quản trị viên.")
-    return _issue_token_for_user(updated)
+    return _issue_token_for_user(
+        updated,
+        device_label=parse_device_label(request.headers.get("user-agent")),
+    )
 
 
 @router.post("/extension-code", response_model=ExtensionPairCodeResponse)
@@ -519,7 +599,7 @@ def create_extension_pair_code(shop: CurrentShop) -> ExtensionPairCodeResponse:
 
 
 @router.post("/extension-exchange", response_model=TokenResponse)
-def exchange_extension_pair_code(data: ExtensionExchangeInput) -> TokenResponse:
+def exchange_extension_pair_code(data: ExtensionExchangeInput, request: Request) -> TokenResponse:
     normalized = re.sub(r"[^A-Z0-9]", "", data.code.get_secret_value().upper())
     if len(normalized) != 8:
         raise HTTPException(401, "Mã kết nối Extension phải gồm 8 ký tự (ví dụ: ABCD-2345).")
@@ -527,7 +607,12 @@ def exchange_extension_pair_code(data: ExtensionExchangeInput) -> TokenResponse:
     user = storage.consume_extension_pair_code(code_hash)
     if not user:
         raise HTTPException(401, "Mã kết nối Extension không đúng, đã dùng hoặc đã hết hạn.")
-    return _issue_token_for_user(user, extension=True, remember_device=data.remember_device)
+    return _issue_token_for_user(
+        user,
+        extension=True,
+        remember_device=data.remember_device,
+        device_label=parse_device_label(request.headers.get("user-agent")),
+    )
 
 
 @router.get("/me", response_model=Shop)
@@ -535,6 +620,7 @@ def me(shop: CurrentShop) -> Shop:
     return Shop(
         id=shop.id,
         email=shop.email,
+        display_name=shop.display_name,
         role=shop.role,
         plan=shop.plan,
         plan_expires_at=shop.plan_expires_at,
