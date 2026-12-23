@@ -93,11 +93,44 @@ function resolveInitialGate(): { view: GateView; mode: AuthMode } {
   return { view: 'landing', mode: 'login' };
 }
 
+const PROVIDERS_CACHE_KEY = 'reviewpulse_auth_providers_v1';
+const ENV_GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim();
+
+function readCachedProviders(): AuthProviders | null {
+  try {
+    const raw = window.localStorage.getItem(PROVIDERS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthProviders>;
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    return {
+      google_enabled: Boolean(parsed.google_enabled),
+      google_client_id: String(parsed.google_client_id || ''),
+      smtp_configured: Boolean(parsed.smtp_configured),
+      require_signup_otp: Boolean(parsed.require_signup_otp),
+      email_delivery_enabled: Boolean(parsed.email_delivery_enabled),
+      email_signup_enabled: parsed.email_signup_enabled !== false,
+      signup_by_invitation: Boolean(parsed.signup_by_invitation),
+      registration_open: parsed.registration_open !== false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedProviders(data: AuthProviders): void {
+  try {
+    window.localStorage.setItem(PROVIDERS_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore private mode / storage quota errors
+  }
+}
+
 export function AuthGate({ children }: AuthGateProps) {
   const initialGate = resolveInitialGate();
   const [session, setSession] = useState<LoginSession | null>(null);
   const [checking, setChecking] = useState(() => Boolean(savedSession()));
-  const [providers, setProviders] = useState<AuthProviders | null>(null);
+  const [providers, setProviders] = useState<AuthProviders | null>(() => readCachedProviders());
+  const [providersLoading, setProvidersLoading] = useState(true);
 
   const [view, setView] = useState<GateView>(initialGate.view);
   const [mode, setMode] = useState<AuthMode>(initialGate.mode);
@@ -126,10 +159,16 @@ export function AuthGate({ children }: AuthGateProps) {
     let active = true;
     fetchAuthProviders()
       .then((p) => {
-        if (active) setProviders(p);
+        if (!active) return;
+        setProviders(p);
+        setProvidersFailed(false);
+        writeCachedProviders(p);
       })
       .catch(() => {
         if (active) setProvidersFailed(true);
+      })
+      .finally(() => {
+        if (active) setProvidersLoading(false);
       });
 
     const expire = () => {
@@ -203,10 +242,15 @@ export function AuthGate({ children }: AuthGateProps) {
     return () => window.clearTimeout(timer);
   }, [otpCooldown]);
 
-  // Load & render Google Identity Services button when GOOGLE_CLIENT_ID is configured
+  // Load & render Google Identity Services button immediately when client_id is known (cached, env, or live API)
+  const resolvedGoogleClientId = (
+    providers?.google_client_id?.trim() ||
+    (providers === null ? ENV_GOOGLE_CLIENT_ID : '')
+  );
+
   useEffect(() => {
     if (session || checking || view !== 'auth') return;
-    const clientId = providers?.google_client_id?.trim();
+    const clientId = resolvedGoogleClientId;
     if (!clientId || !googleBtnRef.current) return;
 
     let cancelled = false;
@@ -278,7 +322,7 @@ export function AuthGate({ children }: AuthGateProps) {
     return () => {
       cancelled = true;
     };
-  }, [providers?.google_client_id, session, checking, mode, view]);
+  }, [resolvedGoogleClientId, session, checking, mode, view]);
 
   const normalizePostAuthPath = () => {
     const cleanPath = window.location.pathname.replace(/\/+$/, '');
@@ -480,7 +524,12 @@ export function AuthGate({ children }: AuthGateProps) {
 
   const registering = mode === 'register';
   const resetting = mode === 'reset';
-  const googleEnabled = Boolean(providers?.google_enabled && providers.google_client_id);
+  const emailSignupAllowed =
+    providers?.registration_open !== false && providers?.email_signup_enabled !== false;
+  const googleEnabled = Boolean(
+    resolvedGoogleClientId && (providers === null || providers.google_enabled),
+  );
+  const googlePendingInitialLoad = !googleEnabled && providers === null && providersLoading && !providersFailed;
   const otpRequiredOnSignup = Boolean(providers?.require_signup_otp);
   const passwordEval = evaluatePasswordStrength(password, email);
 
@@ -620,7 +669,7 @@ export function AuthGate({ children }: AuthGateProps) {
 
           <section className="flex flex-1 flex-col justify-center rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-7">
             {/* Segmented Login / Register switcher */}
-            {!resetting && (registering || providers?.email_signup_enabled) && (
+            {!resetting && (registering || emailSignupAllowed) && (
               <div
                 role="tablist"
                 aria-label="Chế độ tài khoản"
@@ -693,11 +742,23 @@ export function AuthGate({ children }: AuthGateProps) {
               </p>
             )}
 
-            {!resetting && googleEnabled && (
+            {!resetting && (googleEnabled || googlePendingInitialLoad) && (
               <div className="mt-4">
-                {googleFailed
-                  ? <p role="alert" className="text-sm text-amber-800">Không thể kết nối Google. Hãy kiểm tra mạng và tải lại trang.</p>
-                  : <div className="flex w-full justify-center overflow-hidden" ref={googleBtnRef} />}
+                {googlePendingInitialLoad ? (
+                  <div
+                    role="status"
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-500"
+                  >
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--color-primary)]" aria-hidden="true" />
+                    <span>Đang tải đăng nhập bằng Google...</span>
+                  </div>
+                ) : googleFailed ? (
+                  <p role="alert" className="text-sm text-amber-800">
+                    Không thể kết nối Google. Hãy kiểm tra mạng và tải lại trang.
+                  </p>
+                ) : (
+                  <div className="flex min-h-[40px] w-full justify-center overflow-hidden" ref={googleBtnRef} />
+                )}
                 <div className="relative my-4 flex items-center justify-center">
                   <div className="absolute inset-0 flex items-center">
                     <div className="w-full border-t border-slate-200" />
@@ -1031,6 +1092,36 @@ export function AuthGate({ children }: AuthGateProps) {
                 {pending ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}
               </button>
             </form>
+
+            {!resetting && (registering || emailSignupAllowed) && (
+              <div className="mt-5 border-t border-slate-100 pt-4 text-center text-xs text-slate-600">
+                {registering ? (
+                  <>
+                    Đã có tài khoản?{' '}
+                    <button
+                      type="button"
+                      disabled={pending || sendingOtp}
+                      onClick={() => switchMode('login')}
+                      className="cursor-pointer font-semibold text-[var(--color-primary)] hover:underline"
+                    >
+                      Đăng nhập ngay
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    Chưa có tài khoản shop?{' '}
+                    <button
+                      type="button"
+                      disabled={pending || sendingOtp}
+                      onClick={() => switchMode('register')}
+                      className="cursor-pointer font-semibold text-[var(--color-primary)] hover:underline"
+                    >
+                      Tạo tài khoản miễn phí
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
 
             {resetting && (
               <div className="mt-5 border-t border-slate-100 pt-4 text-center text-sm text-slate-600">
