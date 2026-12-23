@@ -29,7 +29,7 @@ const SAMPLE_CSV_ROWS: Array<[number, string, string]> = [
   [5, 'Ok', '2026-12-12'],
 ];
 
-const SAMPLE_TEXT_LINES = SAMPLE_CSV_ROWS.map(([star, comment]) => `[${star} sao] ${comment}`).join('\n');
+export const SAMPLE_TEXT_LINES = SAMPLE_CSV_ROWS.map(([star, comment]) => `[${star} sao] ${comment}`).join('\n');
 
 function downloadSampleCsv() {
   const header = 'rating,comment,created_at';
@@ -92,7 +92,7 @@ export function DataIngestionPanel({
   onAnalyze,
   onOpenExtension,
 }: DataIngestionPanelProps) {
-  const [activeTab, setActiveTab] = useState<'file' | 'text'>('file');
+  const [activeTab, setActiveTab] = useState<'file' | 'text'>('text');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [rawText, setRawText] = useState('');
   const [isDragging, setIsDragging] = useState(false);
@@ -150,11 +150,10 @@ export function DataIngestionPanel({
         <div>
           <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--color-heading)] sm:text-lg">
             <Database className="h-5 w-5 text-[var(--color-primary)]" aria-hidden="true" />
-            <span>Nạp dữ liệu đánh giá sản phẩm</span>
+            <span>Quét hoặc dán đánh giá sản phẩm</span>
           </h2>
           <p className="mt-0.5 text-sm text-[var(--color-text-muted)]">
-            Hỗ trợ file xuất từ Shopee / TikTok Shop (.csv, .xlsx) hoặc dán danh sách bình luận.
-            Hệ thống tự động loại bỏ câu nhận xu, quá ngắn và trùng lặp trước khi AI phân tích.
+            Dán nhanh vài bình luận khách hàng hoặc tải file xuất từ Shopee / TikTok Shop — hệ thống tự lọc bình luận nhận xu trước khi phân tích.
           </p>
         </div>
 
@@ -165,12 +164,29 @@ export function DataIngestionPanel({
             className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-[var(--color-primary)] transition-colors duration-150 hover:bg-blue-100"
           >
             <Chrome className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Quét trực tiếp bằng Tiện ích Chrome</span>
+            <span>Quét 1-click trên Shopee / TikTok</span>
           </button>
         )}
       </div>
 
       <div className="mb-4 inline-flex rounded-lg bg-[var(--color-muted)] p-1" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'text'}
+          onClick={() => {
+            setActiveTab('text');
+            setLocalError(null);
+          }}
+          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-2 text-sm font-medium transition-colors duration-150 ${
+            activeTab === 'text'
+              ? 'bg-white text-[var(--color-primary)] shadow-sm'
+              : 'text-[var(--color-text-muted)] hover:text-[var(--color-body)]'
+          }`}
+        >
+          <ClipboardList className="h-4 w-4" aria-hidden="true" />
+          <span>Dán nhanh bình luận</span>
+        </button>
         <button
           type="button"
           role="tab"
@@ -187,23 +203,6 @@ export function DataIngestionPanel({
         >
           <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
           <span>Tải file CSV / Excel</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'text'}
-          onClick={() => {
-            setActiveTab('text');
-            setLocalError(null);
-          }}
-          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-2 text-sm font-medium transition-colors duration-150 ${
-            activeTab === 'text'
-              ? 'bg-white text-[var(--color-primary)] shadow-sm'
-              : 'text-[var(--color-text-muted)] hover:text-[var(--color-body)]'
-          }`}
-        >
-          <ClipboardList className="h-4 w-4" aria-hidden="true" />
-          <span>Dán bình luận trực tiếp</span>
         </button>
       </div>
 
@@ -302,10 +301,10 @@ export function DataIngestionPanel({
                 setLocalError(null);
                 onClearError();
               }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-blue-100"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-blue-100"
             >
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Chèn nhanh 12 bình luận mẫu để thử</span>
+              <span>Điền thử 12 đánh giá mẫu</span>
             </button>
           </div>
           <textarea

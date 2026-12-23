@@ -18,6 +18,10 @@
 }
 
 @layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
   html,
   body {
     background-color: var(--color-background);
@@ -79,7 +83,118 @@
   animation: rp-toast-in 190ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+@keyframes rp-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-rp-fade {
+  animation: rp-fade-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@theme inline {
+  --font-lp-sans: 'Epilogue', 'Fira Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-lp-display: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  --font-lp-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace;
+
+  --color-lp-bg: var(--lp-bg);
+  --color-lp-fg: var(--lp-fg);
+  --color-lp-card: var(--lp-card);
+  --color-lp-popover: var(--lp-popover);
+  --color-lp-primary: var(--lp-primary);
+  --color-lp-primary-hover: var(--lp-primary-hover);
+  --color-lp-primary-fg: var(--lp-primary-fg);
+  --color-lp-link: var(--lp-link);
+  --color-lp-muted: var(--lp-muted);
+  --color-lp-muted-fg: var(--lp-muted-fg);
+  --color-lp-accent: var(--lp-accent);
+  --color-lp-accent-fg: var(--lp-accent-fg);
+  --color-lp-border: var(--lp-border);
+  --color-lp-ring: var(--lp-ring);
+  --color-lp-warning: var(--lp-warning);
+  --color-lp-warning-mark: var(--lp-warning-mark);
+  --color-lp-warning-soft: var(--lp-warning-soft);
+  --color-lp-warning-border: var(--lp-warning-border);
+  --color-lp-track: var(--lp-track);
+  --color-lp-neutral-mark: var(--lp-neutral-mark);
+}
+
+/* Scoped light editorial marketing canvas aligned with ReviewPulse VN BI palette */
+.rp-landing {
+  color-scheme: light;
+  font-family: var(--font-lp-sans);
+  --lp-bg: #f8fafc;
+  --lp-fg: #0f172a;
+  --lp-card: #ffffff;
+  --lp-popover: #ffffff;
+  --lp-primary: #1e40af;
+  --lp-primary-hover: #1e3a8a;
+  --lp-primary-fg: #ffffff;
+  --lp-link: #1d4ed8;
+  --lp-muted: #f1f5f9;
+  --lp-muted-fg: #475569;
+  --lp-accent: #eff6ff;
+  --lp-accent-fg: #1e40af;
+  --lp-border: #e2e8f0;
+  --lp-ring: #2563eb;
+  --lp-warning: #b45309;
+  --lp-warning-mark: #d97706;
+  --lp-warning-soft: #fffbeb;
+  --lp-warning-border: #fde68a;
+  --lp-track: #e2e8f0;
+  --lp-neutral-mark: #94a3b8;
+}
+
+/* Light product app window embedded inside the dark editorial landing page */
+.rp-landing .canvas-light {
+  color-scheme: light;
+  color: var(--lp-fg);
+  --lp-bg: #ffffff;
+  --lp-fg: #0f172a;
+  --lp-card: #ffffff;
+  --lp-popover: #ffffff;
+  --lp-primary: #1e40af;
+  --lp-primary-hover: #1e3a8a;
+  --lp-primary-fg: #ffffff;
+  --lp-link: #1e40af;
+  --lp-muted: #f8fafc;
+  --lp-muted-fg: #5b6b82;
+  --lp-accent: #eff4ff;
+  --lp-accent-fg: #1e40af;
+  --lp-border: #e2e8f0;
+  --lp-ring: #1e40af;
+  --lp-warning: #b45309;
+  --lp-warning-mark: #d97706;
+  --lp-warning-soft: #fffbeb;
+  --lp-warning-border: #fde68a;
+  --lp-track: #e8edf4;
+  --lp-neutral-mark: #cbd5e1;
+}
+
+@keyframes rp-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-rp-marquee {
+  animation: rp-marquee 44s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .animate-rp-marquee {
+    animation: none;
+  }
+
   *,
   *::before,
   *::after {

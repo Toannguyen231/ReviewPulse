@@ -45,6 +45,8 @@ import type {
 import { useDailyQuota } from '../useDailyQuota';
 import type { NavTab } from '../utils/analytics';
 import { errorText, localTime, planName } from '../utils/billing';
+import { evaluatePasswordStrength, generateStrongPassword } from '../utils/password';
+import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 import { useUiFeedback } from './UiFeedback';
 
 interface AccountSettingsViewProps {
@@ -210,8 +212,15 @@ export function AccountSettingsView({
     [sessions],
   );
 
-  const newPasswordValid =
-    newPassword.length >= 12 && newPassword.length <= 128 && Boolean(newPassword.trim());
+  const newPasswordEval = evaluatePasswordStrength(newPassword, profile?.email ?? '');
+
+  function handleGenerateNewPassword() {
+    const generated = generateStrongPassword(16);
+    setNewPassword(generated);
+    setConfirmNewPassword(generated);
+    setShowNewPw(true);
+    setPasswordError('');
+  }
 
   async function copyAccountId() {
     if (!profile) return;
@@ -261,8 +270,8 @@ export function AccountSettingsView({
       setPasswordError('Vui lòng nhập mật khẩu hiện tại.');
       return;
     }
-    if (!newPasswordValid) {
-      setPasswordError('Mật khẩu mới cần từ 12 đến 128 ký tự và không chỉ gồm khoảng trắng.');
+    if (!newPasswordEval.valid) {
+      setPasswordError(newPasswordEval.firstError || 'Mật khẩu mới chưa đạt chuẩn bảo mật.');
       return;
     }
     if (newPassword !== confirmNewPassword) {
@@ -926,11 +935,13 @@ export function AccountSettingsView({
                       {showNewPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
-                  <div className="mt-1.5 flex items-center justify-between text-xs">
-                    <span className={newPasswordValid ? 'font-medium text-emerald-700' : 'text-slate-500'}>
-                      {newPasswordValid ? 'Độ dài mật khẩu đạt chuẩn an toàn' : 'Cần tối thiểu 12 ký tự'}
-                    </span>
-                    <span className="font-mono-num text-slate-500">{newPassword.length}/12+</span>
+                  <div className="mt-2">
+                    <PasswordStrengthMeter
+                      evaluation={newPasswordEval}
+                      passwordLength={newPassword.length}
+                      onGenerate={handleGenerateNewPassword}
+                      disabled={changingPassword}
+                    />
                   </div>
                 </div>
 

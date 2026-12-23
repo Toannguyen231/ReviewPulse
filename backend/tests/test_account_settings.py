@@ -8,7 +8,7 @@ from app import auth, storage
 from app.main import app
 from app.schemas import PromoCodeCreateInput
 
-PASSWORD = "local-test-password"
+PASSWORD = "LocalTest!Pass2026"
 SHOP_B = {"email": "second-account@example.com", "password": PASSWORD}
 
 
@@ -123,7 +123,7 @@ def test_change_password_rotates_token_and_revokes_other_sessions(client, monkey
     assert same.status_code == 400
 
     # Valid change rotates JWT, preserves admin role, revokes everything else
-    new_pw = "rotated-very-strong-password-2026"
+    new_pw = "RotatedStrong!Pass2026"
     rotated = client.post(
         "/api/account/change-password",
         headers={**_auth_header(admin_token), "User-Agent": "Mozilla/5.0 (Windows NT 10.0) Edg/130.0.0.0"},
@@ -399,3 +399,69 @@ def test_account_rate_limits_change_password_and_delete(client):
             for _ in range(6)
         ]
         assert 429 in del_statuses
+
+
+def test_register_with_shop_profile_persists_and_validates():
+    with TestClient(app, client=("198.51.100.94", 50000)) as api:
+        for invalid in (
+            {"primary_platform": "InvalidMall"},
+            {"contact_phone": "abc-123"},
+            {"display_name": "Bad\nShop"},
+            {"role": "admin"},
+        ):
+            res = api.post(
+                "/api/auth/register",
+                json={"email": "bad-profile@example.com", "password": PASSWORD, **invalid},
+            )
+            assert res.status_code == 422 and PASSWORD not in res.text
+
+        created = api.post(
+            "/api/auth/register",
+            json={
+                "email": "onboarded@example.com",
+                "password": PASSWORD,
+                "display_name": "  Shop Minh Anh Official  ",
+                "primary_platform": "TikTok Shop",
+                "industry": "Mỹ phẩm & Làm đẹp",
+                "contact_phone": "0908 111 222",
+            },
+        )
+        assert created.status_code == 201
+        body = created.json()
+        assert body["user"]["display_name"] == "Shop Minh Anh Official"
+        profile = api.get("/api/account/profile", headers=_auth_header(body["access_token"])).json()
+        assert profile["display_name"] == "Shop Minh Anh Official"
+        assert profile["primary_platform"] == "TikTok Shop"
+        assert profile["industry"] == "Mỹ phẩm & Làm đẹp"
+        assert profile["contact_phone"] == "0908 111 222"
+
+
+def test_strong_password_policy_rejects_weak_inputs():
+    email = "merchandiser@example.com"
+    weak_candidates = [
+        "Short!1a",               # too short
+        "alllowercase!2026",      # missing uppercase
+        "ALLUPPERCASE!2026",      # missing lowercase
+        "NoDigitsHere!Abc",       # missing digit
+        "NoSpecialChar2026",      # missing special char
+        "Aaaa1239!ShopKey",       # 4 repeated chars
+        "MyPassword!2026",        # common weak fragment
+        "Merchandiser!2026",      # contains email prefix
+        " ValidStrong!2026 ",     # leading/trailing spaces
+    ]
+    for idx, weak_pw in enumerate(weak_candidates):
+        with TestClient(app, client=(f"198.51.100.{120 + idx}", 50000)) as api:
+            res = api.post(
+                "/api/auth/register",
+                json={"email": email, "password": weak_pw},
+            )
+            assert res.status_code == 422, (weak_pw, res.status_code, res.text)
+            assert weak_pw not in res.text
+    with TestClient(app, client=("198.51.100.140", 50000)) as api:
+        ok = api.post(
+            "/api/auth/register",
+            json={"email": email, "password": "VungChac#Shop99!"},
+        )
+        assert ok.status_code == 201
+
+

@@ -3,19 +3,34 @@ import {
   AlertTriangle,
   BellRing,
   CheckCircle2,
+  Chrome,
+  Clock,
   Database,
+  ExternalLink,
+  Flame,
   Loader2,
   Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
   Save,
   Send,
   Trash2,
+  X,
 } from 'lucide-react';
-import { fetchAlertConfig, resetAlertConfig, saveAlertConfig, triggerTestAlert } from '../api';
+import {
+  fetchAlertConfig,
+  removeMonitoredProductApi,
+  resetAlertConfig,
+  saveAlertConfig,
+  triggerTestAlert,
+} from '../api';
 import type { AlertConfigResponse, AlertTestResponse } from '../types';
 import { useUiFeedback } from './UiFeedback';
 
 interface AlertsViewProps {
   activeSessionId?: string;
+  onOpenExtension?: () => void;
 }
 
 const LOG_STATUS_STYLE: Record<string, string> = {
@@ -30,7 +45,19 @@ const LOG_STATUS_LABEL: Record<string, string> = {
   failed: 'Thất bại',
 };
 
-export function AlertsView({ activeSessionId }: AlertsViewProps) {
+const DEFAULT_URGENT_KEYWORDS = ['hàng giả', 'vỡ', 'rách', 'thiếu hàng', 'khác ảnh'];
+
+const MONITOR_STATUS_META: Record<string, { label: string; style: string }> = {
+  alerted: { label: 'Đã báo Telegram', style: 'bg-red-50 text-red-700 border-red-200' },
+  baseline_saved: { label: 'Đã lưu mốc', style: 'bg-blue-50 text-[var(--color-primary)] border-blue-200' },
+  ok_no_new: { label: 'Ổn định', style: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  ok_no_risk: { label: 'Ổn định', style: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  blocked: { label: 'Cần xác minh sàn', style: 'bg-amber-50 text-amber-800 border-amber-200' },
+  alert_skipped_unconfigured: { label: 'Chưa nối Telegram', style: 'bg-amber-50 text-amber-800 border-amber-200' },
+  alert_failed: { label: 'Gửi tin lỗi', style: 'bg-red-50 text-red-700 border-red-200' },
+};
+
+export function AlertsView({ activeSessionId, onOpenExtension }: AlertsViewProps) {
   const { confirm, toast } = useUiFeedback();
   const [config, setConfig] = useState<AlertConfigResponse | null>(null);
   const [enabled, setEnabled] = useState(false);
@@ -40,6 +67,8 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
   const [webhookUrl, setWebhookUrl] = useState('');
   const [negThreshold, setNegThreshold] = useState(25);
   const [minNegReviews, setMinNegReviews] = useState(3);
+  const [urgentKeywords, setUrgentKeywords] = useState<string[]>(DEFAULT_URGENT_KEYWORDS);
+  const [newKeyword, setNewKeyword] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -59,6 +88,7 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
       setWebhookUrl(data.webhook_url);
       setNegThreshold(data.negative_pct_threshold);
       setMinNegReviews(data.min_negative_reviews);
+      setUrgentKeywords(Array.isArray(data.urgent_keywords) ? data.urgent_keywords : DEFAULT_URGENT_KEYWORDS);
     } catch (err) {
       setFeedback({
         tone: 'error',
@@ -85,6 +115,7 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
         webhook_url: webhookUrl.trim(),
         negative_pct_threshold: negThreshold,
         min_negative_reviews: minNegReviews,
+        urgent_keywords: urgentKeywords,
       });
       setConfig(updated);
       setTokenInput(updated.has_telegram_token ? updated.telegram_bot_token_masked : '');
@@ -103,6 +134,25 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleAddKeyword = () => {
+    const cleaned = newKeyword.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!cleaned) return;
+    if (urgentKeywords.some((k) => k.toLowerCase() === cleaned.toLowerCase())) {
+      setNewKeyword('');
+      return;
+    }
+    if (urgentKeywords.length >= 25) {
+      toast.warning('Tối đa 25 từ khóa khẩn cấp');
+      return;
+    }
+    setUrgentKeywords((prev) => [...prev, cleaned]);
+    setNewKeyword('');
+  };
+
+  const handleRemoveKeyword = (kw: string) => {
+    setUrgentKeywords((prev) => prev.filter((item) => item !== kw));
   };
 
   const handleReset = async () => {
@@ -128,6 +178,24 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
       toast.error('Không thể xóa cấu hình cảnh báo');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRemoveMonitored = async (productKey: string, title: string) => {
+    const accepted = await confirm({
+      tone: 'danger',
+      title: 'Gỡ sản phẩm khỏi danh sách theo dõi',
+      description: `Xóa mốc lưu trữ của "${title}" trên máy chủ? Để dừng quét hẳn, hãy bấm Gỡ trong popup Tiện ích Chrome.`,
+      confirmLabel: 'Gỡ sản phẩm',
+      cancelLabel: 'Giữ lại',
+    });
+    if (!accepted) return;
+    try {
+      const updated = await removeMonitoredProductApi(productKey);
+      setConfig(updated);
+      toast.success('Đã gỡ sản phẩm khỏi danh sách theo dõi');
+    } catch {
+      toast.error('Không thể gỡ sản phẩm lúc này');
     }
   };
 
@@ -356,6 +424,79 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
                 </div>
               )}
 
+              {/* Urgent "Cháy nhà" Keywords Editor */}
+              <div className="rounded-xl border border-red-200/80 bg-red-50/35 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Flame className="h-4 w-4 text-red-600" aria-hidden="true" />
+                    <h4 className="text-xs font-bold text-red-950">
+                      Từ khóa &ldquo;cháy nhà&rdquo; — Bắn cảnh báo ngay dù chưa chạm ngưỡng %
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUrgentKeywords([...DEFAULT_URGENT_KEYWORDS])}
+                    className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-[var(--color-primary)]"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    <span>Khôi phục mặc định</span>
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                  Khi đánh giá mới chứa bất kỳ từ khóa rủi ro cao nào bên dưới (hệ thống tự bỏ qua câu phủ định như &ldquo;không bị vỡ&rdquo;), Telegram sẽ báo khẩn ngay để chủ shop xử lý kịp thời.
+                </p>
+
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {urgentKeywords.length === 0 ? (
+                    <span className="text-[11px] italic text-slate-500">
+                      Đang tắt cảnh báo theo từ khóa (chỉ dùng ngưỡng %).
+                    </span>
+                  ) : (
+                    urgentKeywords.map((kw) => (
+                      <span
+                        key={kw}
+                        className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-white px-2.5 py-0.5 text-xs font-semibold text-red-800"
+                      >
+                        <span>{kw}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveKeyword(kw)}
+                          aria-label={`Xóa từ khóa ${kw}`}
+                          className="cursor-pointer rounded-full p-0.5 text-red-400 hover:bg-red-50 hover:text-red-700"
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))
+                  )}
+                </div>
+
+                <div className="mt-2.5 flex gap-2">
+                  <input
+                    type="text"
+                    value={newKeyword}
+                    onChange={(e) => setNewKeyword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddKeyword();
+                      }
+                    }}
+                    placeholder="Thêm từ khóa khẩn (vd: kích ứng, hỏng, lừa đảo, mốc)..."
+                    aria-label="Thêm từ khóa cảnh báo khẩn"
+                    className="flex-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-red-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddKeyword}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-red-300 bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Thêm</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
@@ -433,6 +574,130 @@ export function AlertsView({ activeSessionId }: AlertsViewProps) {
           </div>
         </section>
       </div>
+
+      {/* Scheduled Extension Watchlist Status */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <span className="rounded-lg bg-blue-50 p-2 text-[var(--color-primary)]">
+              <Clock className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Theo dõi định kỳ qua Tiện ích Chrome ({config?.monitored_products?.length ?? 0}/5 sản phẩm)
+              </h3>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
+                Ghim 3–5 link sản phẩm ngay trong Tiện ích Chrome để tự kiểm tra mỗi 2–12 giờ khi trình duyệt đang mở. Hệ thống chỉ bắn Telegram khi phát sinh <strong>đánh giá 1–2 sao mới</strong> hoặc trúng <strong>từ khóa cháy nhà</strong> (không tốn lượt AI).
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadConfig()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Làm mới</span>
+            </button>
+            {onOpenExtension && (
+              <button
+                type="button"
+                onClick={onOpenExtension}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-900"
+              >
+                <Chrome className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cài / Cập nhật tiện ích v2.4</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {!config?.monitored_products?.length ? (
+          <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-5 text-center text-xs text-slate-600">
+            <p className="font-semibold text-slate-800">
+              Chưa có sản phẩm nào được ghim theo dõi định kỳ.
+            </p>
+            <p className="mt-1 text-slate-500">
+              Mở trang sản phẩm Shopee / TikTok Shop, bấm biểu tượng <strong>ReviewPulse VN</strong> trên thanh Chrome rồi chọn <strong>Ghim sản phẩm này để theo dõi</strong> (nên bật &ldquo;Ghi nhớ 7 ngày&rdquo; khi đăng nhập tiện ích).
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 uppercase">
+                  <th className="px-3 py-2">Sản phẩm đang theo dõi</th>
+                  <th className="px-3 py-2">Trạng thái</th>
+                  <th className="px-3 py-2">Đã ghi nhận</th>
+                  <th className="px-3 py-2">Kiểm tra gần nhất</th>
+                  <th className="px-3 py-2">Ghi chú gần nhất</th>
+                  <th className="px-3 py-2 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {config.monitored_products.map((item) => {
+                  const st = MONITOR_STATUS_META[item.last_status] ?? {
+                    label: item.last_status || 'Đang theo dõi',
+                    style: 'bg-slate-100 text-slate-700 border-slate-200',
+                  };
+                  return (
+                    <tr key={item.product_key} className="hover:bg-slate-50">
+                      <td className="max-w-[220px] px-3 py-2.5">
+                        <div className="truncate font-semibold text-slate-900" title={item.product_title}>
+                          {item.product_title}
+                        </div>
+                        {item.source_url && (
+                          <a
+                            href={item.source_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[var(--color-primary)] hover:underline"
+                          >
+                            <span>Mở trang sản phẩm</span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <span className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${st.style}`}>
+                          {st.label}
+                        </span>
+                      </td>
+                      <td className="font-mono-num whitespace-nowrap px-3 py-2.5 text-slate-700">
+                        {item.seen_count} review · {item.last_alert_count} cảnh báo
+                      </td>
+                      <td className="font-mono-num whitespace-nowrap px-3 py-2.5 text-slate-500">
+                        {item.last_checked_at
+                          ? new Date(item.last_checked_at).toLocaleString('vi-VN', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : '—'}
+                      </td>
+                      <td className="max-w-[260px] truncate px-3 py-2.5 text-slate-600" title={item.last_note}>
+                        {item.last_note || '—'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveMonitored(item.product_key, item.product_title)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          <span>Gỡ</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* Alert History Table */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">

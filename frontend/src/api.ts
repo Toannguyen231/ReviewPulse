@@ -21,16 +21,20 @@ import type {
   HealthResponse,
   ListingRewriteRequest,
   ListingRewriteResponse,
+  MarketAnalyzeRequest,
+  MarketAnalyzeResponse,
   PlanId,
   PromoCodeCreateInput,
   PromoCodeItem,
   PromoPreviewResponse,
   RedeemCodeResponse,
   SessionSummaryItem,
+  SkuTag,
   StreamProgressState,
   SystemAnnouncementResponse,
   UserRole,
   VisionAnalyzeResponse,
+  VisionAnalyzeUrlsRequest,
 } from './types';
 
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
@@ -163,10 +167,23 @@ export async function authenticate(
   email: string,
   password: string,
   otpCode = '',
+  profile?: Partial<AccountProfileUpdateInput>,
 ) {
   const payload =
     mode === 'register'
-      ? { email: email.trim(), password, otp_code: otpCode.trim() }
+      ? {
+          email: email.trim(),
+          password,
+          otp_code: otpCode.trim(),
+          ...(profile
+            ? {
+                display_name: (profile.display_name ?? '').trim(),
+                primary_platform: profile.primary_platform ?? 'Shopee',
+                industry: (profile.industry ?? '').trim(),
+                contact_phone: (profile.contact_phone ?? '').trim(),
+              }
+            : {}),
+        }
       : { email: email.trim(), password };
   const response = await apiFetch(`/auth/${mode}`, {
     method: 'POST',
@@ -520,6 +537,21 @@ export async function deleteSessionApi(sessionId: string): Promise<void> {
   }
 }
 
+export async function updateSessionTagApi(
+  sessionId: string,
+  skuTag: SkuTag,
+): Promise<{ session_id: string; sku_tag: SkuTag }> {
+  const res = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/tag`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sku_tag: skuTag }),
+  });
+  if (!res.ok) {
+    throw new Error('Không thể cập nhật nhãn phân loại cho SKU này.');
+  }
+  return res.json() as Promise<{ session_id: string; sku_tag: SkuTag }>;
+}
+
 export const requestListingRewrite = withQuotaRefresh(async (
   payload: ListingRewriteRequest,
 ): Promise<ListingRewriteResponse> => {
@@ -541,6 +573,77 @@ export const requestListingRewrite = withQuotaRefresh(async (
   return res.json() as Promise<ListingRewriteResponse>;
 });
 
+export const analyzeMarketGap = withQuotaRefresh(async (
+  payload: MarketAnalyzeRequest,
+): Promise<MarketAnalyzeResponse> => {
+  const res = await apiFetch('/market/analyze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let message = 'Không thể tổng hợp bản đồ tử huyệt ngành hàng.';
+    try {
+      const errJson = (await res.json()) as { detail?: string };
+      if (errJson.detail) message = errJson.detail;
+    } catch {
+      // Keep fallback message
+    }
+    throw new Error(message);
+  }
+  return res.json() as Promise<MarketAnalyzeResponse>;
+});
+
+export function downloadMarketPlaybookMarkdown(data: MarketAnalyzeResponse): void {
+  const lines: string[] = [
+    `# Bản Đồ Tử Huyệt Ngành Hàng & Kịch Bản Bán Hàng: ${data.niche_name}`,
+    '',
+    `- **Kênh ưu tiên:** ${data.target_channel}`,
+    `- **Số đối thủ phân tích:** ${data.competitor_count} sản phẩm`,
+    `- **Tổng đánh giá hợp lệ:** ${data.total_valid_reviews} / ${data.total_reviews} (đã lọc ${data.total_spam_filtered} bình luận rác)`,
+    `- **Tỷ lệ tiêu cực toàn thị trường:** ${data.avg_negative_pct.toFixed(1)}%`,
+    '',
+    '## 1. Nhận định thị trường',
+    data.playbook.market_summary,
+    '',
+    '## 2. Bản đồ lỗi hệ thống trên nhóm đối thủ',
+    '| Nhóm lỗi | Số đối thủ dính | Tổng lượt | Tỷ lệ chung |',
+    '| --- | :---: | ---: | ---: |',
+    ...data.market_pains.map(
+      (p) =>
+        `| ${p.category} | ${p.affected_competitors}/${p.total_competitors} | ${p.total_mentions} | ${p.market_pct.toFixed(1)}% |`,
+    ),
+    '',
+    '## 3. Checklist nhập hàng & QC tránh giẫm vết xe đổ đối thủ',
+    ...data.playbook.product_sourcing_checklist.map((item) => `- ${item}`),
+    '',
+    '## 4. Góc ảnh bìa & ảnh phụ Shopee đánh vào tử huyệt đối thủ',
+    ...data.playbook.shopee_cover_angles.flatMap((c, idx) => [
+      `### ${idx + 1}. ${c.headline} *(Xử lý lỗi: ${c.attacked_pain})*`,
+      `- **Ý tưởng chứng minh trực quan:** ${c.visual_proof_idea}`,
+      '',
+    ]),
+    '## 5. Hook 3 giây mở đầu Video TikTok Shop / Reels / Ads',
+    ...data.playbook.tiktok_video_hooks.flatMap((h, idx) => [
+      `### ${idx + 1}. [${h.angle_tag}] *(Đánh vào: ${h.target_pain})*`,
+      `- **Hook 3 giây:** "${h.hook_3s}"`,
+      `- **Sườn quay:** ${h.body_outline}`,
+      '',
+    ]),
+    '## 6. Định vị bán hàng khác biệt',
+    data.playbook.positioning_tip,
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'reviewpulse-ban-do-tu-huyet-nganh-hang.md';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 export const analyzeVisionImages = withQuotaRefresh(async (
   formData: FormData,
 ): Promise<VisionAnalyzeResponse> => {
@@ -550,6 +653,27 @@ export const analyzeVisionImages = withQuotaRefresh(async (
   });
   if (!res.ok) {
     let message = 'Không thể phân tích ảnh review. Vui lòng kiểm tra định dạng ảnh.';
+    try {
+      const errJson = (await res.json()) as { detail?: string };
+      if (errJson.detail) message = errJson.detail;
+    } catch {
+      // Keep fallback message
+    }
+    throw new Error(message);
+  }
+  return res.json() as Promise<VisionAnalyzeResponse>;
+});
+
+export const analyzeVisionUrls = withQuotaRefresh(async (
+  payload: VisionAnalyzeUrlsRequest,
+): Promise<VisionAnalyzeResponse> => {
+  const res = await apiFetch('/vision/analyze-urls', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let message = 'Không thể soi ảnh đánh giá đã gom từ sàn.';
     try {
       const errJson = (await res.json()) as { detail?: string };
       if (errJson.detail) message = errJson.detail;
@@ -572,6 +696,14 @@ export async function fetchAlertConfig(): Promise<AlertConfigResponse> {
 export async function resetAlertConfig(): Promise<AlertConfigResponse> {
   const res = await apiFetch('/alerts/config', { method: 'DELETE' });
   if (!res.ok) throw new Error('Không thể xóa cấu hình cảnh báo.');
+  return res.json() as Promise<AlertConfigResponse>;
+}
+
+export async function removeMonitoredProductApi(productKey: string): Promise<AlertConfigResponse> {
+  const res = await apiFetch(`/alerts/watchlist?product_key=${encodeURIComponent(productKey)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error('Không thể gỡ sản phẩm khỏi danh sách theo dõi.');
   return res.json() as Promise<AlertConfigResponse>;
 }
 

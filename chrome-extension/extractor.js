@@ -29,6 +29,24 @@
   const VIDEO_DURATION_RE = /\b\d{1,2}:\d{2}\b/g;
   const VARIANT_RE = /Phân loại(?:\s+hàng)?\s*:\s*([^\n|]+)/i;
   const ARIA_RATING_RE = /\b([1-5])\s*(?:sao|star|\/\s*5|trên\s*5)/i;
+  const REVIEW_IMAGE_CDN_SUFFIXES = [
+    'susercontent.com',
+    'shopee.vn',
+    'shopeemobile.com',
+    'tiktokcdn.com',
+    'tiktokcdn-us.com',
+    'tiktokcdn-eu.com',
+    'ibyteimg.com',
+    'byteimg.com',
+    'ttwstatic.com',
+    'slatic.net',
+    'lzdcdn.com',
+    'lazcdn.com',
+    'alicdn.com',
+    'tikicdn.com',
+  ];
+  const IGNORED_IMG_ANCESTOR_SEL =
+    '[class*="avatar" i], [class*="seller-reply" i], [class*="shop-reply" i], [data-rp-seller-reply], [class*="star" i], [class*="badge" i], [class*="icon" i], [class*="author" i]';
   const BLOCK_TAGS = new Set([
     'DIV', 'P', 'LI', 'BR', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'TR', 'UL', 'OL',
     'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
@@ -343,6 +361,103 @@
     return normalizeExtractedLines(extractBlockText(clone));
   }
 
+  function normalizeReviewImageUrl(rawUrl) {
+    if (!rawUrl) return '';
+    let value = String(rawUrl).trim().replace(/^['"]|['"]$/g, '');
+    if (value.startsWith('//')) value = 'https:' + value;
+    if (!value.startsWith('https://')) return '';
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' || url.username || url.password) return '';
+      if (url.port && url.port !== '443') return '';
+      const host = url.hostname.toLowerCase();
+      const allowedHost = REVIEW_IMAGE_CDN_SUFFIXES.some(
+        (suffix) => host === suffix || host.endsWith('.' + suffix),
+      );
+      if (!allowedHost) return '';
+      const pathLower = url.pathname.toLowerCase();
+      if (
+        !url.pathname ||
+        url.pathname === '/' ||
+        /\.(?:svg|gif|ico)(?:$|\?)/.test(pathLower) ||
+        /(?:avatar|emoji|badge|icon|logo|placeholder|default[-_]?user|play[-_]?btn)/.test(pathLower)
+      ) {
+        return '';
+      }
+      const clean = `${url.origin}${url.pathname}${url.search}`;
+      return clean.length <= 512 ? clean : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function extractCssBackgroundUrl(bgValue) {
+    if (!bgValue || bgValue === 'none') return '';
+    const match = String(bgValue).match(/url\(\s*(['"]?)(https?:\/\/[^'")\s]+|\/\/[^'")\s]+)\1\s*\)/i);
+    return match ? match[2] : '';
+  }
+
+  function extractReviewImages(card) {
+    const urls = [];
+    const seen = new Set();
+    const pushUrl = (raw) => {
+      if (urls.length >= 4) return;
+      const clean = normalizeReviewImageUrl(raw);
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      urls.push(clean);
+    };
+
+    const isEligibleNode = (node) => {
+      if (!node || node.nodeType !== 1) return false;
+      if (node.closest(IGNORED_IMG_ANCESTOR_SEL)) return false;
+      const rect = node.getBoundingClientRect();
+      // Ignore tiny icons or collapsed elements when layout dimensions are available
+      if ((rect.width > 0 || rect.height > 0) && (rect.width < 36 || rect.height < 36)) {
+        return false;
+      }
+      return true;
+    };
+
+    // 1. Standard <img> review thumbnails (Shopee, TikTok Shop, Lazada, Tiki)
+    card.querySelectorAll('img').forEach((img) => {
+      if (urls.length >= 4 || !isEligibleNode(img)) return;
+      if (img.naturalWidth > 0 && img.naturalWidth < 40 && img.naturalHeight > 0 && img.naturalHeight < 40) {
+        return;
+      }
+      const candidates = [
+        img.getAttribute('data-original'),
+        img.getAttribute('data-src'),
+        img.currentSrc,
+        img.src,
+      ];
+      for (const c of candidates) {
+        const clean = normalizeReviewImageUrl(c);
+        if (clean) {
+          pushUrl(clean);
+          break;
+        }
+      }
+    });
+
+    // 2. CSS background-image thumbnails (common in Shopee .shopee-rating-media-list-image__content)
+    if (urls.length < 4) {
+      const bgNodes = card.querySelectorAll(
+        '[style*="background-image"], [class*="rating-media-list"] [class*="image__content"], [class*="image-list"] [class*="image"], [class*="media-list"] [class*="image"], [data-rp-review-image]',
+      );
+      bgNodes.forEach((node) => {
+        if (urls.length >= 4 || !isEligibleNode(node)) return;
+        const inlineBg = node.style?.backgroundImage || node.getAttribute('style') || '';
+        const bgUrl =
+          extractCssBackgroundUrl(inlineBg) ||
+          extractCssBackgroundUrl(window.getComputedStyle(node).backgroundImage);
+        if (bgUrl) pushUrl(bgUrl);
+      });
+    }
+
+    return urls;
+  }
+
   function parseCard(card) {
     const comment = extractCommentFromCard(card);
     if (!comment) return null;
@@ -371,6 +486,7 @@
 
     const identified = card.closest('[data-cmtid], [data-review-id], [data-rating-id]');
     const reviewId = identified?.getAttribute('data-cmtid') || identified?.getAttribute('data-review-id') || identified?.getAttribute('data-rating-id');
+    const images = extractReviewImages(card);
     return {
       review_id: reviewId || undefined,
       rating: extractRating(card),
@@ -378,6 +494,7 @@
       created_at: createdAt,
       variant,
       comment,
+      ...(images.length > 0 ? { images } : {}),
     };
   }
 

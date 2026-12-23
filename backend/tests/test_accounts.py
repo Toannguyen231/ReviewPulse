@@ -12,7 +12,7 @@ from app import auth, storage
 from app.auth import signing_key
 from app.main import app
 
-PASSWORD = "example-shop-passphrase"
+PASSWORD = "ExampleShop!Pass2026"
 SHOP_B = {"email": "second@example.com", "password": PASSWORD}
 
 
@@ -255,7 +255,7 @@ def test_forgot_password_reset_revokes_prior_sessions(mailbox):
         assert code not in otp_res.text
         assert code and len(code) == 6
 
-        new_pwd = "updated-secure-passphrase-2026"
+        new_pwd = "UpdatedSecure!Pass2026"
         reset_res = api.post(
             "/api/auth/reset-password",
             json={"email": SHOP_B["email"], "otp_code": code, "new_password": new_pwd},

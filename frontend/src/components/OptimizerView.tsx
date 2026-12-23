@@ -4,9 +4,11 @@ import {
   ArrowRight,
   Check,
   CheckSquare,
+  ClipboardCheck,
   Copy,
   HelpCircle,
   Loader2,
+  MessageCircle,
   MessageSquareText,
   ShieldAlert,
   UploadCloud,
@@ -14,7 +16,12 @@ import {
 } from 'lucide-react';
 import { requestListingRewrite } from '../api';
 import type { AnalysisResult, ListingRewriteResponse } from '../types';
-import { buildCskhTemplates, computeHealthScore } from '../utils/analytics';
+import {
+  buildCskhTemplates,
+  buildPreShipChatScripts,
+  buildPreShipQcChecklist,
+  computeHealthScore,
+} from '../utils/analytics';
 import { useUiFeedback } from './UiFeedback';
 
 interface OptimizerViewProps {
@@ -31,9 +38,11 @@ export function OptimizerView({ result, onGoIngest }: OptimizerViewProps) {
   const [rewriting, setRewriting] = useState(false);
   const [rewriteError, setRewriteError] = useState<string | null>(null);
   const [rewriteRes, setRewriteRes] = useState<ListingRewriteResponse | null>(null);
+  const [checkedQcIds, setCheckedQcIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setProductTitle(result?.product_title || '');
+    setCheckedQcIds({});
   }, [result?.session_id, result?.product_title]);
 
   const handleCopy = async (id: string, text: string) => {
@@ -75,6 +84,8 @@ export function OptimizerView({ result, onGoIngest }: OptimizerViewProps) {
 
   const templates = result ? buildCskhTemplates(result) : [];
   const health = result ? computeHealthScore(result) : null;
+  const qcChecklist = result ? buildPreShipQcChecklist(result) : [];
+  const preShipScripts = result ? buildPreShipChatScripts(result) : [];
 
   const allListingBullets = result
     ? [
@@ -393,6 +404,117 @@ export function OptimizerView({ result, onGoIngest }: OptimizerViewProps) {
               </button>
             </div>
           </section>
+
+          {/* Pre-Ship Anti-Return Blockers: 1) Warehouse QC Checklist + 2) Pre-Ship Confirmation Chat */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <section className="rounded-xl border border-emerald-200 bg-white p-4 shadow-xs sm:p-5 lg:col-span-6">
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <ClipboardCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Chốt chặn #1: Checklist QC kho trước khi đóng gói
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Rút trực tiếp từ lỗi sản phẩm, đóng gói &amp; SKU rủi ro để chặn đơn lỗi ngay tại bàn đóng hàng.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopy(
+                      'qc-checklist',
+                      [
+                        `[CHECKLIST QC KHO] ${result.product_title || 'Sản phẩm'}`,
+                        ...qcChecklist.map((item, idx) => `${idx + 1}. [${item.tag}] ${item.task}`),
+                      ].join('\n'),
+                    )
+                  }
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                >
+                  {copiedId === 'qc-checklist' ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{copiedId === 'qc-checklist' ? 'Đã chép' : 'Copy gửi kho'}</span>
+                </button>
+              </div>
+              <ul className="space-y-2">
+                {qcChecklist.map((item) => {
+                  const checked = Boolean(checkedQcIds[item.id]);
+                  return (
+                    <li key={item.id}>
+                      <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs transition-colors hover:border-emerald-300">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setCheckedQcIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                          }
+                          className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-emerald-600"
+                        />
+                        <div className={checked ? 'line-through opacity-60' : ''}>
+                          <span className="inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                            {item.tag}
+                          </span>
+                          <p className="mt-1 leading-relaxed text-slate-800">{item.task}</p>
+                        </div>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+
+            <section className="rounded-xl border border-blue-200 bg-white p-4 shadow-xs sm:p-5 lg:col-span-6">
+              <div className="mb-3 flex items-start gap-2">
+                <MessageCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Chốt chặn #2: Tin nhắn Chat xác nhận trước khi giao shipper
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Copy dán vào tin nhắn nhanh Shopee / TikTok Chat để chặn hoàn vì nhầm size, nhầm màu từ trước khi gửi.
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-3">
+                {preShipScripts.map((script) => {
+                  const key = `preship-${script.id}`;
+                  return (
+                    <div
+                      key={script.id}
+                      className="rounded-lg border border-slate-200 bg-blue-50/30 p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-slate-900">{script.title}</p>
+                          <p className="text-[11px] text-slate-500">{script.trigger}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(key, script.message)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--color-primary)] hover:bg-blue-50"
+                        >
+                          {copiedId === key ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>{copiedId === key ? 'Đã sao chép' : 'Copy tin nhắn'}</span>
+                        </button>
+                      </div>
+                      <p className="mt-2 rounded-md bg-white p-2.5 leading-relaxed text-slate-700">
+                        {script.message}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
 
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
             <div className="mb-3 flex items-center gap-2">

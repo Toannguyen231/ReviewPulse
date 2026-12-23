@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import {
   ArrowLeft,
   ArrowRight,
+  Building2,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -9,9 +10,11 @@ import {
   Loader2,
   LockKeyhole,
   Mail,
+  Phone,
   Send,
   ShieldCheck,
   Sparkles,
+  Store,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -30,6 +33,23 @@ import {
   type LoginSession,
   type Shop,
 } from '../api';
+import type { PlatformChoice } from '../types';
+import { evaluatePasswordStrength, generateStrongPassword } from '../utils/password';
+import { LandingPage } from './LandingPage';
+import { PasswordStrengthMeter } from './PasswordStrengthMeter';
+
+const PLATFORM_CHOICES: PlatformChoice[] = ['Shopee', 'TikTok Shop', 'Lazada', 'Tiki', 'Đa sàn'];
+
+const INDUSTRY_CHOICES = [
+  'Thời trang & Phụ kiện',
+  'Mỹ phẩm & Làm đẹp',
+  'Gia dụng & Đời sống',
+  'Điện tử & Phụ kiện',
+  'Mẹ & Bé',
+  'Thực phẩm & Đồ uống',
+  'Sức khỏe & Thực phẩm chức năng',
+  'Khác',
+];
 
 declare global {
   interface Window {
@@ -62,15 +82,33 @@ interface AuthGateProps {
 }
 
 type AuthMode = 'login' | 'register' | 'reset';
+type GateView = 'landing' | 'auth';
+
+function resolveInitialGate(): { view: GateView; mode: AuthMode } {
+  const params = new URLSearchParams(window.location.search);
+  const path = window.location.pathname.replace(/\/+$/, '');
+  if (params.has('session')) return { view: 'auth', mode: 'login' };
+  if (path === '/register') return { view: 'auth', mode: 'register' };
+  if (path === '/login') return { view: 'auth', mode: 'login' };
+  return { view: 'landing', mode: 'login' };
+}
 
 export function AuthGate({ children }: AuthGateProps) {
+  const initialGate = resolveInitialGate();
   const [session, setSession] = useState<LoginSession | null>(null);
   const [checking, setChecking] = useState(() => Boolean(savedSession()));
   const [providers, setProviders] = useState<AuthProviders | null>(null);
 
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [view, setView] = useState<GateView>(initialGate.view);
+  const [mode, setMode] = useState<AuthMode>(initialGate.mode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [primaryPlatform, setPrimaryPlatform] = useState<PlatformChoice>('Shopee');
+  const [industry, setIndustry] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [agreedTerms, setAgreedTerms] = useState(true);
   const [otpCode, setOtpCode] = useState('');
   const [otpCooldown, setOtpCooldown] = useState(0);
   const [sendingOtp, setSendingOtp] = useState(false);
@@ -96,6 +134,7 @@ export function AuthGate({ children }: AuthGateProps) {
 
     const expire = () => {
       setSession(null);
+      setView('auth');
       setMode('login');
       setInfoMessage('');
       setPassword('');
@@ -106,8 +145,14 @@ export function AuthGate({ children }: AuthGateProps) {
     const syncSession = () => {
       if (active) setSession(savedSession());
     };
+    const handlePopState = () => {
+      const next = resolveInitialGate();
+      setView(next.view);
+      setMode(next.mode);
+    };
     window.addEventListener(sessionExpired, expire);
     window.addEventListener(sessionUpdated, syncSession);
+    window.addEventListener('popstate', handlePopState);
     const saved = savedSession();
     if (saved) {
       verifySession()
@@ -131,6 +176,7 @@ export function AuthGate({ children }: AuthGateProps) {
       active = false;
       window.removeEventListener(sessionExpired, expire);
       window.removeEventListener(sessionUpdated, syncSession);
+      window.removeEventListener('popstate', handlePopState);
     };
   }, []);
 
@@ -159,7 +205,7 @@ export function AuthGate({ children }: AuthGateProps) {
 
   // Load & render Google Identity Services button when GOOGLE_CLIENT_ID is configured
   useEffect(() => {
-    if (session || checking) return;
+    if (session || checking || view !== 'auth') return;
     const clientId = providers?.google_client_id?.trim();
     if (!clientId || !googleBtnRef.current) return;
 
@@ -180,6 +226,7 @@ export function AuthGate({ children }: AuthGateProps) {
             setPassword('');
             setOtpCode('');
             setMode('login');
+            normalizePostAuthPath();
             updateSession(next);
             setSession(next);
           } catch (err) {
@@ -194,8 +241,8 @@ export function AuthGate({ children }: AuthGateProps) {
         },
       });
       googleBtnRef.current.innerHTML = '';
-      const measured = googleBtnRef.current.clientWidth || 320;
-      const btnWidth = Math.max(220, Math.min(360, measured));
+      const measured = googleBtnRef.current.clientWidth || 340;
+      const btnWidth = Math.max(240, Math.min(400, measured));
       window.google.accounts.id.renderButton(googleBtnRef.current, {
         theme: 'outline',
         size: 'large',
@@ -231,23 +278,65 @@ export function AuthGate({ children }: AuthGateProps) {
     return () => {
       cancelled = true;
     };
-  }, [providers?.google_client_id, session, checking, mode]);
+  }, [providers?.google_client_id, session, checking, mode, view]);
+
+  const normalizePostAuthPath = () => {
+    const cleanPath = window.location.pathname.replace(/\/+$/, '');
+    if (cleanPath === '/login' || cleanPath === '/register') {
+      window.history.replaceState(null, '', `/${window.location.search}`);
+    }
+  };
+
+  const openAuth = (nextMode: 'login' | 'register') => {
+    setView('auth');
+    setMode(nextMode);
+    setOtpCooldown(0);
+    setPassword('');
+    setConfirmPassword('');
+    setOtpCode('');
+    setErrorMessage('');
+    setInfoMessage('');
+    setVisible(false);
+    const targetPath = nextMode === 'register' ? '/register' : '/login';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', `${targetPath}${window.location.search}`);
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const openLanding = () => {
+    setView('landing');
+    setErrorMessage('');
+    setInfoMessage('');
+    if (window.location.pathname !== '/' || window.location.search) {
+      window.history.pushState(null, '', '/');
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
     setOtpCooldown(0);
     setPassword('');
+    setConfirmPassword('');
     setOtpCode('');
 
     setErrorMessage('');
     setInfoMessage('');
     setVisible(false);
+    if (nextMode === 'login' || nextMode === 'register') {
+      const targetPath = nextMode === 'register' ? '/register' : '/login';
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState(null, '', `${targetPath}${window.location.search}`);
+      }
+    }
   };
 
   async function signOut() {
     const revoke = logout();
     updateSession(null);
     setSession(null);
+    setView('auth');
     setVisible(false);
     setMode('login');
     setEmail('');
@@ -296,23 +385,61 @@ export function AuthGate({ children }: AuthGateProps) {
     if (pending || sendingOtp) return;
     setErrorMessage('');
     setInfoMessage('');
+
+    if (mode === 'register') {
+      if (!displayName.trim()) {
+        setErrorMessage('Vui lòng nhập tên gian hàng hoặc họ tên của bạn.');
+        return;
+      }
+      const cleanPhone = contactPhone.trim();
+      if (cleanPhone && !/^[0-9+\-\s()]{8,20}$/.test(cleanPhone)) {
+        setErrorMessage('Số điện thoại liên hệ không hợp lệ (chỉ gồm chữ số, 8–20 ký tự).');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setErrorMessage('Mật khẩu nhập lại chưa khớp với mật khẩu đã đặt.');
+        return;
+      }
+      if (!agreedTerms) {
+        setErrorMessage('Vui lòng xác nhận đồng ý điều khoản sử dụng để tạo tài khoản.');
+        return;
+      }
+    }
+
+    if (mode !== 'login') {
+      const check = evaluatePasswordStrength(password, email);
+      if (!check.valid) {
+        setErrorMessage(check.firstError || 'Mật khẩu chưa đạt chuẩn bảo mật.');
+        return;
+      }
+    }
+
     setPending(true);
 
     try {
       if (mode === 'reset') {
         const next = await resetPasswordWithOtp(email, otpCode, password);
+        normalizePostAuthPath();
         updateSession(next);
         setSession(next);
       } else if (mode === 'register') {
-        const next = await authenticate('register', email, password, otpCode);
+        const next = await authenticate('register', email, password, otpCode, {
+          display_name: displayName.trim(),
+          primary_platform: primaryPlatform,
+          industry: industry.trim(),
+          contact_phone: contactPhone.trim(),
+        });
+        normalizePostAuthPath();
         updateSession(next);
         setSession(next);
       } else {
         const next = await authenticate('login', email, password);
+        normalizePostAuthPath();
         updateSession(next);
         setSession(next);
       }
       setPassword('');
+      setConfirmPassword('');
       setOtpCode('');
 
       setVisible(false);
@@ -347,69 +474,139 @@ export function AuthGate({ children }: AuthGateProps) {
   }
   if (session) return children(session.user, signOut);
 
+  if (view === 'landing') {
+    return <LandingPage onOpenAuth={openAuth} />;
+  }
+
   const registering = mode === 'register';
   const resetting = mode === 'reset';
   const googleEnabled = Boolean(providers?.google_enabled && providers.google_client_id);
   const otpRequiredOnSignup = Boolean(providers?.require_signup_otp);
-  const passwordOk = password.length >= 12 && password.length <= 128 && Boolean(password.trim());
+  const passwordEval = evaluatePasswordStrength(password, email);
+
+  const handleGeneratePassword = () => {
+    const generated = generateStrongPassword(16);
+    setPassword(generated);
+    if (registering) setConfirmPassword(generated);
+    setVisible(true);
+    setErrorMessage('');
+  };
 
   return (
-    <main className="min-h-screen bg-[var(--color-background)]">
-      <div className="mx-auto grid min-h-screen max-w-6xl grid-cols-1 items-center gap-8 px-4 py-8 lg:grid-cols-12 lg:gap-10 lg:px-8">
+    <main className="flex min-h-screen items-center bg-[var(--color-background)] px-4 py-8 lg:px-8">
+      <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch lg:gap-8">
         {/* Left commercial SaaS showcase panel */}
         <section
           aria-label="Giới thiệu ReviewPulse VN"
-          className="hidden flex-col justify-between rounded-3xl border border-blue-100 bg-gradient-to-br from-white via-blue-50/50 to-slate-50 p-8 shadow-xs lg:col-span-7 lg:flex"
+          className={`hidden flex-col justify-between rounded-3xl border border-blue-100 bg-gradient-to-br from-white via-blue-50/45 to-slate-50 p-7 shadow-xs lg:flex ${
+            registering ? 'lg:col-span-5' : 'lg:col-span-7'
+          }`}
         >
           <div>
-            <img
-              src="/logo-full.png"
-              alt="ReviewPulse VN"
-              className="h-10 w-auto max-w-[230px] object-contain"
-            />
-            <h2 className="mt-6 text-3xl leading-tight font-bold tracking-tight text-slate-900">
+            <div className="flex items-center justify-between gap-3">
+              <img
+                src="/logo-full.png"
+                alt="ReviewPulse VN"
+                className="h-9 w-auto max-w-[200px] object-contain"
+              />
+              <button
+                type="button"
+                onClick={openLanding}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-[var(--color-primary)]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Trang giới thiệu</span>
+              </button>
+            </div>
+            <h2
+              className={`mt-6 leading-tight font-bold tracking-tight text-slate-900 ${
+                registering ? 'text-2xl' : 'text-3xl'
+              }`}
+            >
               Biến hàng nghìn đánh giá sàn TMĐT thành kế hoạch tăng tỷ lệ chốt đơn
             </h2>
-            <p className="mt-3 text-sm leading-relaxed text-slate-600">
+            <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
               Dành cho chủ shop Shopee &amp; TikTok Shop: tự động loại bỏ bình luận nhận xu, bóc tách chính xác lỗi khiến khách chê và đối chiếu điểm yếu đối thủ chỉ trong 1 phút.
             </p>
 
-            <div className="mt-6 overflow-hidden rounded-2xl border border-blue-100 bg-white p-2 shadow-xs">
+            <div className="mt-5 overflow-hidden rounded-2xl border border-blue-100 bg-white p-2 shadow-xs">
               <img
                 src="/auth-hero.jpg"
                 alt="Minh họa hệ thống phân tích đánh giá và lọc bình luận ReviewPulse VN"
                 className="aspect-video w-full rounded-xl object-cover"
               />
             </div>
+          </div>
 
-            <ul className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <li className="rounded-xl border border-slate-200/80 bg-white/90 p-3">
-                <Sparkles className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
-                <p className="mt-2 text-xs font-bold text-slate-900">Lọc bình luận nhận xu</p>
+          <ul
+            className={`mt-5 grid gap-2.5 ${
+              registering ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'
+            }`}
+          >
+            <li
+              className={`rounded-xl border border-slate-200/80 bg-white/90 p-3 ${
+                registering ? 'flex items-start gap-3' : ''
+              }`}
+            >
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+              <div>
+                <p className={`${registering ? '' : 'mt-2 '}text-xs font-bold text-slate-900`}>
+                  Lọc bình luận nhận xu
+                </p>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
                   Giữ lại nhận xét có giá trị, thống kê chính xác từng nhóm lỗi.
                 </p>
-              </li>
-              <li className="rounded-xl border border-slate-200/80 bg-white/90 p-3">
-                <TrendingUp className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                <p className="mt-2 text-xs font-bold text-slate-900">Soi điểm yếu đối thủ</p>
+              </div>
+            </li>
+            <li
+              className={`rounded-xl border border-slate-200/80 bg-white/90 p-3 ${
+                registering ? 'flex items-start gap-3' : ''
+              }`}
+            >
+              <TrendingUp className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+              <div>
+                <p className={`${registering ? '' : 'mt-2 '}text-xs font-bold text-slate-900`}>
+                  Soi điểm yếu đối thủ
+                </p>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
                   So sánh đối đầu 2 sản phẩm để biết điểm nào cần đánh mạnh.
                 </p>
-              </li>
-              <li className="rounded-xl border border-slate-200/80 bg-white/90 p-3">
-                <ShieldCheck className="h-4 w-4 text-amber-700" aria-hidden="true" />
-                <p className="mt-2 text-xs font-bold text-slate-900">Kho dữ liệu riêng biệt</p>
+              </div>
+            </li>
+            <li
+              className={`rounded-xl border border-slate-200/80 bg-white/90 p-3 ${
+                registering ? 'flex items-start gap-3' : ''
+              }`}
+            >
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+              <div>
+                <p className={`${registering ? '' : 'mt-2 '}text-xs font-bold text-slate-900`}>
+                  Kho dữ liệu riêng biệt
+                </p>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
                   Mỗi shop có tài khoản, báo cáo và cảnh báo Telegram riêng tư.
                 </p>
-              </li>
-            </ul>
-          </div>
+              </div>
+            </li>
+          </ul>
         </section>
 
         {/* Right elevated Auth card */}
-        <div className="mx-auto w-full max-w-[440px] lg:col-span-5">
+        <div
+          className={`mx-auto flex w-full flex-col ${
+            registering ? 'max-w-2xl lg:col-span-7 lg:max-w-none' : 'max-w-[460px] lg:col-span-5 lg:max-w-none'
+          }`}
+        >
+          <div className="mb-4 flex items-center justify-between lg:hidden">
+            <button
+              type="button"
+              onClick={openLanding}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Quay lại trang giới thiệu</span>
+            </button>
+          </div>
           <div className="mb-6 flex flex-col items-center justify-center lg:hidden">
             <img
               src="/logo-full.png"
@@ -421,13 +618,51 @@ export function AuthGate({ children }: AuthGateProps) {
             </p>
           </div>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+          <section className="flex flex-1 flex-col justify-center rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-7">
+            {/* Segmented Login / Register switcher */}
+            {!resetting && (registering || providers?.email_signup_enabled) && (
+              <div
+                role="tablist"
+                aria-label="Chế độ tài khoản"
+                className="mb-5 grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-100/80 p-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!registering}
+                  disabled={pending || sendingOtp}
+                  onClick={() => switchMode('login')}
+                  className={`rounded-lg py-2 text-xs font-bold transition-all ${
+                    !registering
+                      ? 'bg-white text-[var(--color-primary)] shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Đăng nhập
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={registering}
+                  disabled={pending || sendingOtp}
+                  onClick={() => switchMode('register')}
+                  className={`rounded-lg py-2 text-xs font-bold transition-all ${
+                    registering
+                      ? 'bg-white text-[var(--color-primary)] shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Tạo tài khoản shop
+                </button>
+              </div>
+            )}
+
             <h1 className="text-2xl font-bold text-slate-900">
               {resetting
                 ? 'Khôi phục mật khẩu'
                 : registering
-                  ? 'Tạo tài khoản shop'
-                  : 'Đăng nhập'}
+                  ? 'Khởi tạo hồ sơ gian hàng'
+                  : 'Đăng nhập hệ thống'}
             </h1>
             <p className="mt-1.5 text-sm leading-5 text-slate-600">
               {new URLSearchParams(location.search).has('session')
@@ -435,7 +670,7 @@ export function AuthGate({ children }: AuthGateProps) {
                 : resetting
                   ? 'Nhận mã xác thực 6 chữ số qua email để đặt lại mật khẩu mới.'
                   : registering
-                    ? 'Tạo không gian phân tích đánh giá riêng cho shop của bạn chỉ trong 30 giây.'
+                    ? 'Thiết lập thông tin gian hàng để cá nhân hóa báo cáo và nhận ngay 5 lượt phân tích miễn phí mỗi ngày.'
                     : 'Mở kho báo cáo đánh giá, so sánh đối thủ và công cụ tối ưu của shop.'}
             </p>
 
@@ -459,11 +694,11 @@ export function AuthGate({ children }: AuthGateProps) {
             )}
 
             {!resetting && googleEnabled && (
-              <div className="mt-5">
+              <div className="mt-4">
                 {googleFailed
                   ? <p role="alert" className="text-sm text-amber-800">Không thể kết nối Google. Hãy kiểm tra mạng và tải lại trang.</p>
                   : <div className="flex w-full justify-center overflow-hidden" ref={googleBtnRef} />}
-                <div className="relative my-5 flex items-center justify-center">
+                <div className="relative my-4 flex items-center justify-center">
                   <div className="absolute inset-0 flex items-center">
                     <div className="w-full border-t border-slate-200" />
                   </div>
@@ -474,140 +709,296 @@ export function AuthGate({ children }: AuthGateProps) {
               </div>
             )}
 
-            <form onSubmit={submit} className="mt-5 space-y-4">
-              {/* Email input */}
-              <div>
-                <label htmlFor="shop-email" className="text-sm font-semibold text-slate-800">
-                  Email của shop
-                </label>
-                <div className="relative mt-1.5">
-                  <Mail
-                    className="absolute top-3 left-3 h-4 w-4 text-slate-500"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="email"
-                    id="shop-email"
-                    name="email"
-                    required
-                    value={email}
-                    disabled={pending || sendingOtp}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      setOtpCode('');
-                      setInfoMessage('');
-                    }}
-                    placeholder="shop.cua.ban@gmail.com"
-                    autoComplete="username"
-                    maxLength={254}
-                    className="w-full rounded-lg border border-slate-300 py-2.5 pr-3 pl-10 text-sm placeholder:text-slate-400"
-                  />
-                </div>
-              </div>
-
-              {/* OTP Verification block (Register or Reset Password) */}
-              {((registering && otpRequiredOnSignup) || resetting) && (
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="shop-otp" className="text-sm font-semibold text-slate-800">
-                      Mã xác thực email (6 số)
+            <form onSubmit={submit} className="mt-4 space-y-3.5">
+              {/* Registration-only shop profile onboarding fields in horizontal 2-col grid */}
+              {registering && (
+                <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="shop-display-name" className="text-xs font-semibold text-slate-800">
+                      Tên gian hàng / Họ và tên <span className="text-red-600">*</span>
                     </label>
-                    <button
-                      type="button"
-                      disabled={pending || sendingOtp || otpCooldown > 0}
-                      onClick={handleRequestOtp}
-                      className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline disabled:cursor-not-allowed disabled:text-slate-500 disabled:no-underline"
-                    >
-                      {sendingOtp ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>
-                        {otpCooldown > 0
-                          ? `Gửi lại sau ${otpCooldown}s`
-                          : 'Gửi mã OTP'}
-                      </span>
-                    </button>
+                    <div className="relative mt-1">
+                      <Store
+                        className="absolute top-2.5 left-3 h-4 w-4 text-slate-500"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="shop-display-name"
+                        type="text"
+                        required
+                        maxLength={80}
+                        disabled={pending || sendingOtp}
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder="Thời Trang An Nhiên"
+                        autoComplete="organization"
+                        className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm placeholder:text-slate-400"
+                      />
+                    </div>
                   </div>
 
-                  <div className="relative mt-1.5">
-                    <KeyRound
-                      className="absolute top-3 left-3 h-4 w-4 text-slate-500"
-                      aria-hidden="true"
-                    />
-                    <input
-                      id="shop-otp"
-                      type="text"
-                      inputMode="numeric"
-                      pattern="\d{6}"
-                      maxLength={6}
-                      required={resetting || otpRequiredOnSignup}
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="Nhập 6 chữ số"
-                      autoComplete="one-time-code"
-                      className="font-mono-num w-full rounded-lg border border-slate-300 py-2.5 pr-3 pl-10 text-sm tracking-widest placeholder:text-slate-400"
-                    />
+                  <div>
+                    <label htmlFor="shop-phone" className="text-xs font-semibold text-slate-800">
+                      Số điện thoại / Zalo <span className="font-normal text-slate-500">(tùy chọn)</span>
+                    </label>
+                    <div className="relative mt-1">
+                      <Phone
+                        className="absolute top-2.5 left-3 h-4 w-4 text-slate-500"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="shop-phone"
+                        type="tel"
+                        maxLength={20}
+                        disabled={pending || sendingOtp}
+                        value={contactPhone}
+                        onChange={(e) => setContactPhone(e.target.value)}
+                        placeholder="0901 234 567"
+                        autoComplete="tel"
+                        className="font-mono-num w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm placeholder:text-slate-400"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="shop-platform" className="text-xs font-semibold text-slate-800">
+                      Sàn bán hàng chính
+                    </label>
+                    <select
+                      id="shop-platform"
+                      disabled={pending || sendingOtp}
+                      value={primaryPlatform}
+                      onChange={(e) => setPrimaryPlatform(e.target.value as PlatformChoice)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900"
+                    >
+                      {PLATFORM_CHOICES.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="shop-industry" className="text-xs font-semibold text-slate-800">
+                      Ngành hàng chủ lực
+                    </label>
+                    <div className="relative mt-1">
+                      <Building2
+                        className="pointer-events-none absolute top-2.5 left-2.5 h-4 w-4 text-slate-400"
+                        aria-hidden="true"
+                      />
+                      <select
+                        id="shop-industry"
+                        disabled={pending || sendingOtp}
+                        value={industry}
+                        onChange={(e) => setIndustry(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-2.5 pl-8 text-sm text-slate-900"
+                      >
+                        <option value="">Chọn ngành hàng (tùy chọn)</option>
+                        {INDUSTRY_CHOICES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
               )}
 
-              {/* Password / New Password input */}
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="shop-password" className="text-sm font-semibold text-slate-800">
-                    {resetting ? 'Mật khẩu mới' : 'Mật khẩu'}
+              {/* Email (+ OTP inline horizontally on desktop during signup) */}
+              <div
+                className={`grid grid-cols-1 gap-3.5 ${
+                  registering && otpRequiredOnSignup ? 'sm:grid-cols-2' : ''
+                }`}
+              >
+                <div>
+                  <label htmlFor="shop-email" className="text-xs font-semibold text-slate-800 sm:text-sm">
+                    Email của shop {registering && <span className="text-red-600">*</span>}
                   </label>
-                  {mode === 'login' && providers?.email_delivery_enabled && (
-                    <button
-                      type="button"
+                  <div className="relative mt-1.5">
+                    <Mail
+                      className="absolute top-3 left-3 h-4 w-4 text-slate-500"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="email"
+                      id="shop-email"
+                      name="email"
+                      required
+                      value={email}
                       disabled={pending || sendingOtp}
-                      onClick={() => switchMode('reset')}
-                      className="cursor-pointer text-xs font-semibold text-[var(--color-primary)] hover:underline"
-                    >
-                      Quên mật khẩu?
-                    </button>
-                  )}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        setOtpCode('');
+                        setInfoMessage('');
+                      }}
+                      placeholder="shop.cua.ban@gmail.com"
+                      autoComplete="username"
+                      maxLength={254}
+                      className="w-full rounded-lg border border-slate-300 py-2.5 pr-3 pl-10 text-sm placeholder:text-slate-400"
+                    />
+                  </div>
                 </div>
-                <div className="relative mt-1.5">
-                  <LockKeyhole
-                    className="absolute top-3 left-3 h-4 w-4 text-slate-500"
-                    aria-hidden="true"
-                  />
-                  <input
-                    key={mode}
-                    id="shop-password"
-                    type={visible ? 'text' : 'password'}
-                    name="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={mode === 'login' ? 'Nhập mật khẩu của bạn' : 'Tối thiểu 12 ký tự (chữ, số, ký tự đặc biệt)'}
-                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                    minLength={mode === 'login' ? 1 : 12}
-                    maxLength={128}
-                    aria-describedby={mode !== 'login' ? 'password-hint' : undefined}
-                    className="w-full rounded-lg border border-slate-300 px-10 py-2.5 text-sm placeholder:text-slate-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setVisible(!visible)}
-                    className="absolute inset-y-0 right-0 grid w-10 cursor-pointer place-items-center rounded-lg text-slate-500 hover:text-blue-800"
-                    aria-label={visible ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                  >
-                    {visible ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
-                  </button>
-                </div>
-                {mode !== 'login' && (
-                  <div id="password-hint" className="mt-1.5 flex items-center justify-between gap-2 text-xs">
-                    <span className={passwordOk ? 'font-medium text-emerald-700' : 'text-slate-600'}>
-                      {passwordOk ? 'Độ dài mật khẩu đạt chuẩn an toàn' : 'Cần tối thiểu 12 ký tự để bảo vệ dữ liệu shop'}
-                    </span>
-                    <span className="font-mono-num text-slate-500">{password.length}/12+</span>
+
+                {/* OTP Verification block (Register or Reset Password) */}
+                {((registering && otpRequiredOnSignup) || resetting) && (
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="shop-otp" className="text-xs font-semibold text-slate-800 sm:text-sm">
+                        Mã xác thực (6 số)
+                      </label>
+                      <button
+                        type="button"
+                        disabled={pending || sendingOtp || otpCooldown > 0}
+                        onClick={handleRequestOtp}
+                        className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline disabled:cursor-not-allowed disabled:text-slate-500 disabled:no-underline"
+                      >
+                        {sendingOtp ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {otpCooldown > 0
+                            ? `Gửi lại (${otpCooldown}s)`
+                            : 'Gửi mã OTP'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="relative mt-1.5">
+                      <KeyRound
+                        className="absolute top-3 left-3 h-4 w-4 text-slate-500"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="shop-otp"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="\d{6}"
+                        maxLength={6}
+                        required={resetting || otpRequiredOnSignup}
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Nhập 6 chữ số"
+                        autoComplete="one-time-code"
+                        className="font-mono-num w-full rounded-lg border border-slate-300 py-2.5 pr-3 pl-10 text-sm tracking-widest placeholder:text-slate-400"
+                      />
+                    </div>
                   </div>
                 )}
               </div>
+
+              {/* Password (+ Confirm Password side-by-side horizontally during signup) */}
+              <div className={`grid grid-cols-1 gap-3.5 ${registering ? 'sm:grid-cols-2' : ''}`}>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="shop-password" className="text-xs font-semibold text-slate-800 sm:text-sm">
+                      {resetting ? 'Mật khẩu mới' : 'Mật khẩu'} {registering && <span className="text-red-600">*</span>}
+                    </label>
+                    {mode === 'login' && providers?.email_delivery_enabled && (
+                      <button
+                        type="button"
+                        disabled={pending || sendingOtp}
+                        onClick={() => switchMode('reset')}
+                        className="cursor-pointer text-xs font-semibold text-[var(--color-primary)] hover:underline"
+                      >
+                        Quên mật khẩu?
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative mt-1.5">
+                    <LockKeyhole
+                      className="absolute top-3 left-3 h-4 w-4 text-slate-500"
+                      aria-hidden="true"
+                    />
+                    <input
+                      key={mode}
+                      id="shop-password"
+                      type={visible ? 'text' : 'password'}
+                      name="password"
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={mode === 'login' ? 'Nhập mật khẩu của bạn' : 'Tối thiểu 12 ký tự'}
+                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                      minLength={mode === 'login' ? 1 : 12}
+                      maxLength={128}
+                      aria-describedby={mode !== 'login' ? 'password-hint' : undefined}
+                      className="w-full rounded-lg border border-slate-300 px-10 py-2.5 text-sm placeholder:text-slate-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setVisible(!visible)}
+                      className="absolute inset-y-0 right-0 grid w-10 cursor-pointer place-items-center rounded-lg text-slate-500 hover:text-blue-800"
+                      aria-label={visible ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    >
+                      {visible ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+                    </button>
+                  </div>
+                </div>
+
+                {registering && (
+                  <div>
+                    <label htmlFor="shop-password-confirm" className="text-xs font-semibold text-slate-800 sm:text-sm">
+                      Nhập lại mật khẩu <span className="text-red-600">*</span>
+                    </label>
+                    <div className="relative mt-1.5">
+                      <LockKeyhole
+                        className="absolute top-3 left-3 h-4 w-4 text-slate-500"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="shop-password-confirm"
+                        type={visible ? 'text' : 'password'}
+                        required
+                        disabled={pending || sendingOtp}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Nhập lại mật khẩu"
+                        autoComplete="new-password"
+                        minLength={12}
+                        maxLength={128}
+                        className="w-full rounded-lg border border-slate-300 py-2.5 pr-3 pl-10 text-sm placeholder:text-slate-400"
+                      />
+                    </div>
+                    {confirmPassword.length > 0 && (
+                      <p
+                        className={`mt-1 text-[11px] font-medium ${
+                          confirmPassword === password ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {confirmPassword === password ? 'Mật khẩu khớp' : 'Chưa khớp mật khẩu'}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {mode !== 'login' && (
+                <PasswordStrengthMeter
+                  evaluation={passwordEval}
+                  passwordLength={password.length}
+                  onGenerate={handleGeneratePassword}
+                  disabled={pending || sendingOtp}
+                />
+              )}
+
+              {registering && (
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs leading-relaxed text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={agreedTerms}
+                    onChange={(e) => setAgreedTerms(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 text-[var(--color-primary)]"
+                  />
+                  <span>
+                    Tôi xác nhận khởi tạo không gian phân tích dữ liệu hợp lệ cho gian hàng và đồng ý bảo mật thông tin đăng nhập.
+                  </span>
+                </label>
+              )}
 
               {infoMessage && (
                 <p
@@ -641,31 +1032,17 @@ export function AuthGate({ children }: AuthGateProps) {
               </button>
             </form>
 
-            {(resetting || registering || providers?.email_signup_enabled) && (
-              <div className="mt-6 border-t border-slate-100 pt-5 text-center text-sm text-slate-600">
-                {resetting ? (
-                  <button
-                    type="button"
-                    disabled={pending || sendingOtp}
-                    onClick={() => switchMode('login')}
-                    className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-[var(--color-primary)] hover:underline"
-                  >
-                    <ArrowLeft size={15} aria-hidden="true" />
-                    <span>Quay lại màn hình Đăng nhập</span>
-                  </button>
-                ) : (
-                  <>
-                    {registering ? 'Đã có tài khoản?' : 'Chưa có tài khoản?'}{' '}
-                    <button
-                      type="button"
-                      disabled={pending || sendingOtp}
-                      className="cursor-pointer font-semibold text-[var(--color-primary)] hover:underline"
-                      onClick={() => switchMode(registering ? 'login' : 'register')}
-                    >
-                      {registering ? 'Đăng nhập' : 'Đăng ký ngay'}
-                    </button>
-                  </>
-                )}
+            {resetting && (
+              <div className="mt-5 border-t border-slate-100 pt-4 text-center text-sm text-slate-600">
+                <button
+                  type="button"
+                  disabled={pending || sendingOtp}
+                  onClick={() => switchMode('login')}
+                  className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-[var(--color-primary)] hover:underline"
+                >
+                  <ArrowLeft size={15} aria-hidden="true" />
+                  <span>Quay lại màn hình Đăng nhập</span>
+                </button>
               </div>
             )}
           </section>

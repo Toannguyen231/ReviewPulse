@@ -16,9 +16,10 @@ from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, EmailStr, SecretStr, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, TypeAdapter, ValidationError, model_validator
 
 from . import storage
+from .schemas import PlatformChoice
 from .mailer import (
     get_google_client_id,
     is_email_delivery_enabled,
@@ -63,12 +64,56 @@ def _hash_verification_code(scope: str, raw_code: str) -> str:
     return hmac.digest(signing_key().encode("utf-8"), payload, "sha256").hex()
 
 
-def _validate_password_policy(password: str) -> None:
-    if not 12 <= len(password) <= 128 or not password.strip():
+_WEAK_PASSWORD_FRAGMENTS = (
+    "123456",
+    "654321",
+    "qwerty",
+    "asdfgh",
+    "zxcvbn",
+    "password",
+    "matkhau",
+    "reviewpulse",
+    "admin123",
+    "iloveyou",
+)
+
+
+def _validate_password_policy(password: str, *, email: str = "") -> None:
+    if not 12 <= len(password) <= 128 or not password.strip() or password != password.strip():
         raise HTTPException(
             422,
-            "Mật khẩu cần từ 12 đến 128 ký tự và không được chỉ gồm khoảng trắng.",
+            "Mật khẩu cần từ 12 đến 128 ký tự và không chứa khoảng trắng thừa ở đầu hoặc cuối.",
         )
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in password):
+        raise HTTPException(422, "Mật khẩu không được chứa ký tự điều khiển.")
+    has_upper = any("A" <= ch <= "Z" for ch in password)
+    has_lower = any("a" <= ch <= "z" for ch in password)
+    has_digit = any(ch.isdigit() for ch in password)
+    has_special = any(not ch.isalnum() and not ch.isspace() for ch in password)
+    if not (has_upper and has_lower and has_digit and has_special):
+        raise HTTPException(
+            422,
+            "Mật khẩu cần tối thiểu 12 ký tự gồm đủ chữ HOA, chữ thường, chữ số và ký tự đặc biệt (ví dụ !@#$%).",
+        )
+    lowered = password.casefold()
+    if re.search(r"(.)\1{3,}", lowered):
+        raise HTTPException(
+            422,
+            "Mật khẩu không được chứa 4 ký tự giống nhau liên tiếp.",
+        )
+    if any(frag in lowered for frag in _WEAK_PASSWORD_FRAGMENTS):
+        raise HTTPException(
+            422,
+            "Mật khẩu chứa chuỗi quá phổ biến dễ bị đoán. Vui lòng chọn cụm ký tự khó hơn.",
+        )
+    if email:
+        local_part = email.split("@", 1)[0].strip().casefold()
+        local_alnum = re.sub(r"[^a-z0-9]", "", local_part)
+        if len(local_alnum) >= 4 and local_alnum in re.sub(r"[^a-z0-9]", "", lowered):
+            raise HTTPException(
+                422,
+                "Mật khẩu không được chứa tên email đăng nhập của bạn.",
+            )
 
 
 def validate_and_normalize_email(raw_email: str) -> str:
@@ -130,8 +175,8 @@ def verify_password_constant_time(stored_hash: str, candidate: str) -> bool:
     return is_argon
 
 
-def hash_password_checked(password: str) -> str:
-    _validate_password_policy(password)
+def hash_password_checked(password: str, *, email: str = "") -> str:
+    _validate_password_policy(password, email=email)
     with _hash_slots:
         return _hasher.hash(password)
 
@@ -161,6 +206,22 @@ class RegisterCredentials(BaseModel):
     email: EmailStr
     password: SecretStr
     otp_code: str = ""
+    display_name: str = Field(default="", max_length=80)
+    primary_platform: PlatformChoice = "Shopee"
+    industry: str = Field(default="", max_length=60)
+    contact_phone: str = Field(default="", max_length=20)
+
+    @model_validator(mode="after")
+    def clean_profile_fields(self) -> "RegisterCredentials":
+        self.display_name = self.display_name.strip()
+        self.industry = self.industry.strip()
+        self.contact_phone = self.contact_phone.strip()
+        for value in (self.display_name, self.industry, self.contact_phone):
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+                raise ValueError("Thông tin không được chứa ký tự điều khiển.")
+        if self.contact_phone and not re.fullmatch(r"[0-9+\-\s()]{8,20}", self.contact_phone):
+            raise ValueError("Số điện thoại liên hệ không hợp lệ.")
+        return self
 
 
 class GoogleLoginInput(BaseModel):
@@ -440,7 +501,7 @@ def register(data: RegisterCredentials, request: Request) -> TokenResponse:
     email = data.email.casefold()
     _require_email_signup(email)
     password = data.password.get_secret_value()
-    _validate_password_policy(password)
+    _validate_password_policy(password, email=email)
 
     otp_clean = re.sub(r"\s+", "", data.otp_code or "")
     if is_signup_otp_required() or otp_clean:
@@ -458,7 +519,14 @@ def register(data: RegisterCredentials, request: Request) -> TokenResponse:
 
     with _hash_slots:
         password_hash = _hasher.hash(password)
-    created = storage.create_user(email, password_hash)
+    created = storage.create_user(
+        email,
+        password_hash,
+        display_name=data.display_name,
+        primary_platform=data.primary_platform,
+        industry=data.industry,
+        contact_phone=data.contact_phone,
+    )
     if not created:
         raise HTTPException(409, "Email đã được đăng ký. Vui lòng đăng nhập.")
     return _issue_token_for_user(
@@ -556,7 +624,7 @@ def google_login(data: GoogleLoginInput, request: Request) -> TokenResponse:
 def reset_password(data: ResetPasswordInput, request: Request) -> TokenResponse:
     email = data.email.casefold()
     new_password = data.new_password.get_secret_value()
-    _validate_password_policy(new_password)
+    _validate_password_policy(new_password, email=email)
 
     otp_clean = re.sub(r"\s+", "", data.otp_code or "")
     if not re.fullmatch(r"\d{6}", otp_clean):

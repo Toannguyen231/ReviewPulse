@@ -1,26 +1,39 @@
+import { useEffect, useState } from 'react';
 import {
+  Calculator,
+  Camera,
+  CheckCircle2,
   Download,
   ExternalLink,
   FileSpreadsheet,
   GitCompareArrows,
   Layers,
+  MessageSquareText,
   ShieldAlert,
   ShieldCheck,
   Star,
+  TrendingUp,
+  XCircle,
 } from 'lucide-react';
 import { downloadCsvReport, downloadMarkdownReport } from '../api';
 import type { AnalysisResult } from '../types';
 import {
   computeHealthScore,
   computeRatingBreakdown,
+  computeSourcingVerdict,
   computeVariantRisk,
   detectPlatform,
+  estimateMonthlyReturnLoss,
 } from '../utils/analytics';
 import { useUiFeedback } from './UiFeedback';
 
 interface ProductIntelligenceStripProps {
   result: AnalysisResult;
   onCompareThis: () => void;
+  onOpenVision?: () => void;
+  onOpenOptimizer?: () => void;
+  repeatScanCount?: number;
+  onOpenProgress?: () => void;
 }
 
 const PLATFORM_BADGE_STYLES: Record<string, string> = {
@@ -52,6 +65,10 @@ function safeProductUrl(raw?: string): string | null {
 export function ProductIntelligenceStrip({
   result,
   onCompareThis,
+  onOpenVision,
+  onOpenOptimizer,
+  repeatScanCount = 0,
+  onOpenProgress,
 }: ProductIntelligenceStripProps) {
   const { toast } = useUiFeedback();
   const source = safeProductUrl(result.source_url);
@@ -63,6 +80,25 @@ export function ProductIntelligenceStrip({
   const avgStar = ratedCount ? Number((ratings.reduce((sum, b) => sum + b.count * b.star, 0) / ratedCount).toFixed(2)) : null;
   const variants = computeVariantRisk(result.reviews);
   const hasRatedReviews = ratings.some((b) => b.count > 0);
+  const totalReviewImages = result.reviews.reduce((sum, r) => sum + (r.images?.length ?? 0), 0);
+  const lowStarReviewImages = result.reviews.reduce(
+    (sum, r) => sum + ((r.rating != null && r.rating <= 2) || r.sentiment === 'negative' ? (r.images?.length ?? 0) : 0),
+    0,
+  );
+  const verdict = computeSourcingVerdict(result);
+  const suggestedReturnRate =
+    result.kpis.negative_pct > 0
+      ? Math.min(45, Math.max(2, Number((result.kpis.negative_pct * 0.5).toFixed(1))))
+      : 3;
+  const [monthlyOrders, setMonthlyOrders] = useState<number>(300);
+  const [avgReturnFee, setAvgReturnFee] = useState<number>(40000);
+  const [returnRatePct, setReturnRatePct] = useState<number>(suggestedReturnRate);
+
+  useEffect(() => {
+    setReturnRatePct(suggestedReturnRate);
+  }, [result.session_id, suggestedReturnRate]);
+
+  const lossEstimate = estimateMonthlyReturnLoss(monthlyOrders, avgReturnFee, returnRatePct);
 
   return (
     <div className="space-y-4">
@@ -163,12 +199,46 @@ export function ProductIntelligenceStrip({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {onOpenProgress && repeatScanCount >= 2 && (
+                <button
+                  type="button"
+                  onClick={onOpenProgress}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 transition-colors hover:bg-emerald-100"
+                >
+                  <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Trước vs Sau ({repeatScanCount} đợt)</span>
+                </button>
+              )}
+              {onOpenVision && totalReviewImages > 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenVision}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100"
+                >
+                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {lowStarReviewImages > 0
+                      ? `Soi ${lowStarReviewImages} ảnh 1–2 sao`
+                      : `Soi ${totalReviewImages} ảnh đã gom`}
+                  </span>
+                </button>
+              )}
+              {onOpenOptimizer && (
+                <button
+                  type="button"
+                  onClick={onOpenOptimizer}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-blue-100"
+                >
+                  <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sửa mô tả &amp; CSKH</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onCompareThis}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-[var(--color-primary)] transition-colors hover:bg-blue-100"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
               >
-                <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+                <GitCompareArrows className="h-3.5 w-3.5 text-[var(--color-primary)]" aria-hidden="true" />
                 <span>So sánh đối thủ</span>
               </button>
               <button
@@ -193,6 +263,159 @@ export function ProductIntelligenceStrip({
                 <Download className="h-3.5 w-3.5 text-[var(--color-primary)]" aria-hidden="true" />
                 <span>Markdown</span>
               </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Business Decision Row: Sourcing Verdict + Monthly Return Loss Calculator */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* 3-level Sourcing / Go-No-Go Verdict */}
+        <div
+          className={`flex flex-col justify-between rounded-xl border p-4 shadow-xs lg:col-span-5 ${
+            verdict.level === 'avoid'
+              ? 'border-red-200 bg-red-50/50'
+              : verdict.level === 'caution'
+                ? 'border-amber-200 bg-amber-50/50'
+                : 'border-emerald-200 bg-emerald-50/50'
+          }`}
+        >
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-bold tracking-wide text-slate-600 uppercase">
+                Kết luận nhập hàng &amp; đẩy bán
+              </p>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-extrabold ${
+                  verdict.level === 'avoid'
+                    ? 'bg-red-600 text-white'
+                    : verdict.level === 'caution'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-emerald-600 text-white'
+                }`}
+              >
+                {verdict.level === 'avoid' ? (
+                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : verdict.level === 'caution' ? (
+                  <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{verdict.label}</span>
+              </span>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-800">{verdict.reason}</p>
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-2 border-t border-black/5 pt-3 text-xs">
+            <div className="rounded-lg bg-white/80 px-2.5 py-2">
+              <p className="text-[10px] font-semibold text-slate-500 uppercase">Lỗi gốc SP / Size</p>
+              <p className="font-mono-num mt-0.5 text-sm font-bold text-slate-900">
+                {verdict.productDefectPct.toFixed(1)}%
+              </p>
+            </div>
+            <div className="rounded-lg bg-white/80 px-2.5 py-2">
+              <p className="text-[10px] font-semibold text-slate-500 uppercase">Lỗi đóng gói / Mô tả</p>
+              <p className="font-mono-num mt-0.5 text-sm font-bold text-slate-900">
+                {verdict.opsDefectPct.toFixed(1)}%
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Interactive Monthly Return Loss Estimator */}
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Calculator className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Ước tính tiền hoàn hàng rò rỉ mỗi tháng
+              </h3>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              Nhập số liệu shop bạn để tính ra tiền thật
+            </span>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label
+                htmlFor="loss-monthly-orders"
+                className="mb-1 block text-[11px] font-semibold text-slate-600"
+              >
+                Số đơn / tháng
+              </label>
+              <input
+                id="loss-monthly-orders"
+                type="number"
+                min={0}
+                max={1000000}
+                step={50}
+                value={monthlyOrders}
+                onChange={(e) => setMonthlyOrders(Math.max(0, Number(e.target.value) || 0))}
+                className="font-mono-num w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="loss-avg-fee"
+                className="mb-1 block text-[11px] font-semibold text-slate-600"
+              >
+                Phí hoàn TB / đơn (đ)
+              </label>
+              <input
+                id="loss-avg-fee"
+                type="number"
+                min={0}
+                max={5000000}
+                step={5000}
+                value={avgReturnFee}
+                onChange={(e) => setAvgReturnFee(Math.max(0, Number(e.target.value) || 0))}
+                className="font-mono-num w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="loss-return-rate"
+                className="mb-1 block text-[11px] font-semibold text-slate-600"
+              >
+                Tỷ lệ hoàn dự kiến (%)
+              </label>
+              <input
+                id="loss-return-rate"
+                type="number"
+                min={0}
+                max={100}
+                step={0.5}
+                value={returnRatePct}
+                onChange={(e) => setReturnRatePct(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                className="font-mono-num w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
+              />
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2.5 rounded-lg border border-red-100 bg-red-50/40 p-3 sm:grid-cols-2">
+            <div>
+              <p className="text-[11px] font-semibold text-red-900">Thất thoát ước tính / tháng</p>
+              <p className="font-mono-num mt-0.5 text-xl font-extrabold text-red-700">
+                {lossEstimate.monthlyLossVnd.toLocaleString('vi-VN')} đ
+              </p>
+              <p className="font-mono-num text-[11px] text-slate-600">
+                ~{lossEstimate.estimatedReturns.toLocaleString('vi-VN')} đơn hoàn ×{' '}
+                {lossEstimate.avgFeeVnd.toLocaleString('vi-VN')}đ
+              </p>
+            </div>
+            <div className="border-t border-red-100 pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
+              <p className="text-[11px] font-semibold text-emerald-900">
+                Tiết kiệm nếu giảm 50% lỗi hoàn
+              </p>
+              <p className="font-mono-num mt-0.5 text-xl font-extrabold text-emerald-700">
+                +{lossEstimate.potentialSavingVnd.toLocaleString('vi-VN')} đ
+                <span className="text-xs font-medium text-emerald-800">/tháng</span>
+              </p>
+              <p className="text-[11px] text-slate-600">
+                Tập trung xử lý trước: <strong>{result.kpis.top_pain_point}</strong>
+              </p>
             </div>
           </div>
         </div>

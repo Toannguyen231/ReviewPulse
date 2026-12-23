@@ -3,6 +3,8 @@ let lastSessionUrl = '';
 const state = {
   ...DEFAULT_SETTINGS,
   starSummary: { total: 0, low: 0, mid: 0, high: 0 },
+  watchlist: { enabled: true, intervalMinutes: 240, lastRunAt: 0, items: [] },
+  watchlistRunning: false,
 };
 
 const el = (id) => document.getElementById(id);
@@ -36,6 +38,198 @@ function updateBufferUI(summary) {
   const count = state.starSummary.total || 0;
   el('collect-label').textContent = `Gom thêm trang này (đang có ${count} đánh giá)`;
   el('btn-clear-buffer').classList.toggle('hidden', count === 0 && !state.resume);
+}
+
+function formatRelativeTime(ts) {
+  if (!ts) return 'Chưa kiểm tra';
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMin < 1) return 'Vừa xong';
+  if (diffMin < 60) return `${diffMin} phút trước`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} giờ trước`;
+  return `${Math.round(diffHr / 24)} ngày trước`;
+}
+
+function watchlistStatusBadge(status) {
+  switch (status) {
+    case 'alerted':
+      return { text: 'Đã báo Telegram', cls: 'wl-pill wl-pill-alert' };
+    case 'baseline_saved':
+      return { text: 'Đã lưu mốc', cls: 'wl-pill wl-pill-ok' };
+    case 'ok_no_new':
+    case 'ok_no_risk':
+      return { text: 'Ổn định', cls: 'wl-pill wl-pill-ok' };
+    case 'blocked':
+      return { text: 'Cần xác minh sàn', cls: 'wl-pill wl-pill-warn' };
+    case 'alert_skipped_unconfigured':
+      return { text: 'Chưa nối Telegram', cls: 'wl-pill wl-pill-warn' };
+    case 'no_permission':
+    case 'alert_failed':
+    case 'error':
+      return { text: 'Cần kiểm tra lại', cls: 'wl-pill wl-pill-warn' };
+    default:
+      return { text: 'Chờ quét', cls: 'wl-pill' };
+  }
+}
+
+function renderWatchlistUI() {
+  const wl = state.watchlist || { enabled: true, intervalMinutes: 240, items: [] };
+  const items = Array.isArray(wl.items) ? wl.items : [];
+  el('watchlist-count').textContent = `${items.length}/5`;
+  el('watchlist-enabled').checked = wl.enabled !== false;
+  el('watchlist-interval').value = String(wl.intervalMinutes || 240);
+
+  const runBtn = el('btn-watchlist-run');
+  runBtn.classList.toggle('hidden', items.length === 0);
+  runBtn.disabled = Boolean(state.watchlistRunning);
+  runBtn.textContent = state.watchlistRunning ? 'Đang quét...' : 'Quét ngay';
+
+  const currentUrl = currentTab?.url || '';
+  const supported = globalThis.reviewPulseProductPage(currentUrl);
+  const currentKey = supported ? globalThis.reviewPulseProductKey(currentUrl) : '';
+  const alreadyPinned = Boolean(currentKey && items.some((it) => it.key === currentKey));
+
+  const pinBtn = el('btn-watchlist-pin');
+  pinBtn.disabled = !supported || Boolean(state.watchlistRunning);
+  el('watchlist-pin-label').textContent = alreadyPinned
+    ? 'Đang theo dõi sản phẩm này (Bấm cập nhật mốc)'
+    : `Ghim sản phẩm này để theo dõi (${items.length}/5)`;
+
+  const list = el('watchlist-list');
+  list.innerHTML = '';
+  for (const item of items) {
+    const li = document.createElement('li');
+    li.className = 'wl-item';
+
+    const top = document.createElement('div');
+    top.className = 'wl-item-top';
+
+    const title = document.createElement('span');
+    title.className = 'wl-item-title';
+    title.textContent = item.title || item.host;
+    title.title = item.title || item.url;
+
+    const actions = document.createElement('div');
+    actions.className = 'wl-item-actions';
+
+    const checkBtn = document.createElement('button');
+    checkBtn.type = 'button';
+    checkBtn.className = 'wl-mini-btn';
+    checkBtn.textContent = 'Quét';
+    checkBtn.disabled = Boolean(state.watchlistRunning);
+    checkBtn.addEventListener('click', () => void handleWatchlistRunNow(item.key));
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'wl-mini-btn wl-mini-btn-danger';
+    removeBtn.textContent = 'Gỡ';
+    removeBtn.disabled = Boolean(state.watchlistRunning);
+    removeBtn.addEventListener('click', () => void handleWatchlistUnpin(item.key));
+
+    actions.appendChild(checkBtn);
+    actions.appendChild(removeBtn);
+    top.appendChild(title);
+    top.appendChild(actions);
+
+    const meta = document.createElement('div');
+    meta.className = 'wl-item-meta';
+    const badge = watchlistStatusBadge(item.lastStatus);
+    const pill = document.createElement('span');
+    pill.className = badge.cls;
+    pill.textContent = badge.text;
+    pill.title = item.lastNote || '';
+
+    const timeSpan = document.createElement('span');
+    timeSpan.textContent = `${item.host} · ${formatRelativeTime(item.lastCheckedAt)}`;
+
+    meta.appendChild(pill);
+    meta.appendChild(timeSpan);
+
+    li.appendChild(top);
+    li.appendChild(meta);
+    list.appendChild(li);
+  }
+}
+
+async function handleWatchlistPin() {
+  clearFeedback();
+  try {
+    ensureReadableTab();
+    const origin = new URL(currentTab.url).origin;
+    const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
+    if (!granted) {
+      showFeedback('Cần cấp quyền truy cập trang sàn này để tiện ích có thể tự kiểm tra định kỳ.', 'error');
+      return;
+    }
+    el('btn-watchlist-pin').disabled = true;
+    showFeedback('Đang lưu mốc đánh giá ban đầu của sản phẩm...', 'info');
+    let extracted = { reviews: [], productTitle: currentTab.title || '', sourceUrl: currentTab.url };
+    try {
+      extracted = await runExtractorOnActiveTab();
+    } catch {
+      // Allow pinning even if user hasn't scrolled to reviews yet; first background cycle will capture baseline
+    }
+    const resp = await sendBg({
+      type: 'RP_WATCHLIST_PIN',
+      sourceUrl: extracted.sourceUrl || currentTab.url,
+      productTitle: extracted.productTitle || currentTab.title || '',
+      reviews: extracted.reviews || [],
+    });
+    if (!resp.ok) throw new Error(resp.error || 'Không ghim được sản phẩm.');
+    state.watchlist = resp.watchlist;
+    renderWatchlistUI();
+    showFeedback(resp.message || 'Đã ghim sản phẩm vào danh sách theo dõi định kỳ.', 'success');
+  } catch (err) {
+    showFeedback(err.message || 'Không ghim được sản phẩm.', 'error');
+  } finally {
+    renderWatchlistUI();
+  }
+}
+
+async function handleWatchlistUnpin(productKey) {
+  clearFeedback();
+  const resp = await sendBg({ type: 'RP_WATCHLIST_UNPIN', productKey });
+  if (resp.ok) {
+    state.watchlist = resp.watchlist;
+    renderWatchlistUI();
+    showFeedback('Đã gỡ sản phẩm khỏi danh sách theo dõi định kỳ.', 'info');
+  } else {
+    showFeedback(resp.error || 'Không gỡ được sản phẩm.', 'error');
+  }
+}
+
+async function handleWatchlistConfigChange() {
+  const enabled = Boolean(el('watchlist-enabled').checked);
+  const intervalMinutes = Number(el('watchlist-interval').value) || 240;
+  const resp = await sendBg({ type: 'RP_WATCHLIST_CONFIG', enabled, intervalMinutes });
+  if (resp.ok) {
+    state.watchlist = resp.watchlist;
+    renderWatchlistUI();
+    showFeedback(
+      enabled
+        ? `Đã bật tự kiểm tra định kỳ mỗi ${intervalMinutes / 60} giờ.`
+        : 'Đã tạm tắt tự kiểm tra định kỳ.',
+      'info',
+    );
+  }
+}
+
+async function handleWatchlistRunNow(productKey = null) {
+  clearFeedback();
+  state.watchlistRunning = true;
+  renderWatchlistUI();
+  showFeedback('Đang mở tab nền kiểm tra đánh giá mới (không chiếm màn hình)...', 'info');
+  try {
+    const resp = await sendBg({ type: 'RP_WATCHLIST_RUN_NOW', productKey });
+    if (resp.watchlist) state.watchlist = resp.watchlist;
+    if (!resp.ok) throw new Error(resp.error || 'Kiểm tra định kỳ thất bại.');
+    showFeedback(resp.message || 'Đã hoàn tất kiểm tra định kỳ.', resp.alerted > 0 ? 'success' : 'info');
+  } catch (err) {
+    showFeedback(err.message || 'Không chạy được kiểm tra định kỳ.', 'error');
+  } finally {
+    state.watchlistRunning = false;
+    renderWatchlistUI();
+  }
 }
 
 async function loadState() {
@@ -73,7 +267,10 @@ async function loadState() {
   el('backend-url').value = state.backendUrl;
   el('dashboard-url').value = state.dashboardUrl;
   el('auto-open-dashboard').checked = state.autoOpenDashboard;
+  state.watchlist = resp.watchlist || { enabled: true, intervalMinutes: 240, lastRunAt: 0, items: [] };
+  state.watchlistRunning = Boolean(resp.watchlistRunning);
   updateBufferUI(resp.starSummary);
+  renderWatchlistUI();
 
   try {
     state.backendUrl = normalizeBaseUrl(state.backendUrl, DEFAULT_SETTINGS.backendUrl);
@@ -302,6 +499,7 @@ async function inspectCurrentTab() {
   for (const id of ['btn-live-widget', 'btn-autopage', 'btn-collect', 'btn-analyze']) {
     el(id).disabled = !supported;
   }
+  renderWatchlistUI();
   if (!supported) {
     showFeedback('Hãy mở trang chi tiết sản phẩm Shopee, Lazada, Tiki hoặc TikTok Shop. Trang hiện tại không hỗ trợ quét.', 'info');
   }
@@ -522,6 +720,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   el('btn-collect').addEventListener('click', handleCollectPage);
   el('btn-clear-buffer').addEventListener('click', handleClearBuffer);
   el('btn-analyze').addEventListener('click', handleAnalyzeOneClick);
+
+  el('btn-watchlist-pin').addEventListener('click', () => void handleWatchlistPin());
+  el('btn-watchlist-run').addEventListener('click', () => void handleWatchlistRunNow(null));
+  el('watchlist-enabled').addEventListener('change', () => void handleWatchlistConfigChange());
+  el('watchlist-interval').addEventListener('change', () => void handleWatchlistConfigChange());
 
   el('btn-open-dashboard').addEventListener('click', () => {
     if (lastSessionUrl) {

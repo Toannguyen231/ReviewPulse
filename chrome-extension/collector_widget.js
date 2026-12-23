@@ -281,6 +281,25 @@
           border-radius: 7px;
           padding: 6px 8px;
         }
+        .photo-pill {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          font-size: 11px;
+          font-weight: 600;
+          color: #1e3a8a;
+          background: #eff6ff;
+          border: 1px solid #bfdbfe;
+          border-radius: 7px;
+          padding: 5px 8px;
+        }
+        .photo-num {
+          font-family: 'Fira Code', ui-monospace, monospace;
+          font-variant-numeric: tabular-nums;
+          font-weight: 700;
+          color: #b45309;
+        }
         .footer-actions {
           display: flex;
           gap: 6px;
@@ -358,6 +377,11 @@
             </div>
           </div>
 
+          <div id="rp-photo-pill" class="photo-pill hidden">
+            <span>Ảnh đánh giá gom tự động</span>
+            <span id="rp-photo-text" class="photo-num">0 ảnh</span>
+          </div>
+
           <div class="autopage-row">
             <select id="rp-pages" class="select" aria-label="Số trang tự lật">
               <option value="quick" selected>Phân tích nhanh</option>
@@ -407,7 +431,7 @@
     }
 
     function updateCounters(summary) {
-      const s = summary || { total: 0, low: 0, mid: 0, high: 0 };
+      const s = summary || { total: 0, low: 0, mid: 0, high: 0, imageCount: 0, lowImageCount: 0 };
       $('rp-total').textContent = String(s.total);
       $('rp-low').textContent = String(s.low);
       $('rp-mid').textContent = String(s.mid);
@@ -416,6 +440,14 @@
       $('rp-pill-text').textContent = `ReviewPulse (${s.total})`;
       const onlyHighStars = s.total > 0 && s.low === 0 && s.mid === 0;
       $('rp-star-hint').classList.toggle('hidden', !onlyHighStars);
+      const totalImgs = Number(s.imageCount || 0);
+      const lowImgs = Number(s.lowImageCount || 0);
+      const photoPill = $('rp-photo-pill');
+      photoPill.classList.toggle('hidden', totalImgs === 0);
+      if (totalImgs > 0) {
+        $('rp-photo-text').textContent =
+          lowImgs > 0 ? `${totalImgs} ảnh (${lowImgs} ảnh 1–2★)` : `${totalImgs} ảnh`;
+      }
     }
 
     function updateLiveUI() {

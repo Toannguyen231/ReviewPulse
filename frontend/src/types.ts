@@ -51,6 +51,7 @@ export interface EnrichedReview {
   categories: string[];
   key_quote: string;
   summary_point: string;
+  images?: string[];
 }
 
 export interface FilteredSpamItem {
@@ -78,6 +79,8 @@ export interface TrendAnalysis {
   spike_alerts: string[];
 }
 
+export type SkuTag = '' | 'own_shop' | 'competitor' | 'research';
+
 export interface AnalysisResult {
   gemini_reviews?: number | null;
   collection_mode?: "quick" | "all" | null;
@@ -91,6 +94,7 @@ export interface AnalysisResult {
   session_id?: string;
   product_title?: string;
   source_url?: string;
+  sku_tag?: SkuTag;
   mode: 'gemini_live' | 'demo_mock';
   mode_note: string;
   batch_count: number;
@@ -115,6 +119,7 @@ export interface SessionSummaryItem {
   valid_reviews: number;
   negative_pct: number;
   top_pain_point: string;
+  sku_tag?: SkuTag;
 }
 
 export interface ListingRewriteRequest {
@@ -147,21 +152,137 @@ export interface ListingRewriteResponse {
   rewrite: ListingRewriteOutput;
 }
 
+export type ResponsibilityOwner =
+  | 'Chất lượng hàng / QC'
+  | 'Đóng gói & Soạn đơn'
+  | 'Vận chuyển & Chống sốc'
+  | 'Ảnh không hợp lệ / Spam'
+  | 'Cần kiểm tra thêm';
+
 export interface VisionDefectFinding {
   image_name: string;
   detected_category: string;
   severity: 'Nghiêm trọng' | 'Trung bình' | 'Nhẹ / Bình thường';
+  responsibility: ResponsibilityOwner;
+  is_relevant_evidence: boolean;
   visual_evidence: string;
   suggested_fix: string;
+  public_reply: string;
+  internal_zalo_note: string;
+  dispute_hint: string;
   confidence_note: string;
+  source_url?: string;
+  review_comment?: string;
+  rating?: number | null;
+  variant?: string;
 }
 
 export interface VisionAnalyzeResponse {
   mode: 'gemini_live' | 'demo_mock';
   mode_note: string;
   overall_verdict: string;
+  batch_zalo_summary: string;
   defect_counts: Record<string, number>;
+  responsibility_counts: Record<string, number>;
+  irrelevant_count: number;
   findings: VisionDefectFinding[];
+}
+
+export interface VisionUrlItem {
+  url: string;
+  comment?: string;
+  rating?: number | null;
+  variant?: string;
+}
+
+export interface VisionAnalyzeUrlsRequest {
+  product_title?: string;
+  items: VisionUrlItem[];
+}
+
+export type MarketTargetChannel = 'Shopee' | 'TikTok Shop' | 'Cả hai sàn';
+
+export interface MarketAnalyzeRequest {
+  session_ids: string[];
+  niche_name?: string;
+  target_channel?: MarketTargetChannel;
+}
+
+export interface MarketCompetitorSummary {
+  session_id: string;
+  product_title: string;
+  source_url: string;
+  total_reviews: number;
+  valid_reviews: number;
+  negative_pct: number;
+  health_score: number;
+  top_pain_point: string;
+  top_pain_point_pct: number;
+}
+
+export interface MarketCategoryCell {
+  session_id: string;
+  product_title: string;
+  count: number;
+  percentage: number;
+}
+
+export interface MarketPainRow {
+  category: string;
+  affected_competitors: number;
+  total_competitors: number;
+  total_mentions: number;
+  market_pct: number;
+  max_competitor_pct: number;
+  quotes: string[];
+  per_competitor: MarketCategoryCell[];
+}
+
+export interface MarketPraiseRow {
+  category: string;
+  affected_competitors: number;
+  total_competitors: number;
+  total_mentions: number;
+  market_pct: number;
+  quotes: string[];
+}
+
+export interface MarketCoverAngle {
+  headline: string;
+  attacked_pain: string;
+  visual_proof_idea: string;
+}
+
+export interface MarketVideoHook {
+  angle_tag: string;
+  hook_3s: string;
+  body_outline: string;
+  target_pain: string;
+}
+
+export interface MarketPlaybook {
+  market_summary: string;
+  product_sourcing_checklist: string[];
+  shopee_cover_angles: MarketCoverAngle[];
+  tiktok_video_hooks: MarketVideoHook[];
+  positioning_tip: string;
+}
+
+export interface MarketAnalyzeResponse {
+  mode: 'gemini_live' | 'demo_mock';
+  mode_note: string;
+  model_name: string;
+  niche_name: string;
+  target_channel: MarketTargetChannel;
+  competitor_count: number;
+  total_reviews: number;
+  total_valid_reviews: number;
+  total_spam_filtered: number;
+  avg_negative_pct: number;
+  competitors: MarketCompetitorSummary[];
+  market_pains: MarketPainRow[];
+  market_praises: MarketPraiseRow[];
+  playbook: MarketPlaybook;
 }
 
 export interface AlertConfigInput {
@@ -172,6 +293,7 @@ export interface AlertConfigInput {
   webhook_url: string;
   negative_pct_threshold: number;
   min_negative_reviews: number;
+  urgent_keywords?: string[];
 }
 
 export interface AlertLogItem {
@@ -184,6 +306,18 @@ export interface AlertLogItem {
   summary_text: string;
 }
 
+export interface MonitoredProductItem {
+  product_key: string;
+  product_title: string;
+  source_url: string;
+  seen_count: number;
+  last_checked_at: string;
+  last_new_count: number;
+  last_alert_count: number;
+  last_status: string;
+  last_note: string;
+}
+
 export interface AlertConfigResponse {
   enabled: boolean;
   channel: 'telegram' | 'webhook';
@@ -193,7 +327,9 @@ export interface AlertConfigResponse {
   webhook_url: string;
   negative_pct_threshold: number;
   min_negative_reviews: number;
+  urgent_keywords: string[];
   logs: AlertLogItem[];
+  monitored_products?: MonitoredProductItem[];
 }
 
 export interface AlertTestResponse {
@@ -328,6 +464,7 @@ export interface AdminUserReportItem {
   valid_reviews: number;
   negative_pct: number;
   top_pain_point: string;
+  sku_tag?: SkuTag;
 }
 
 export interface AdminUserDetailResponse {

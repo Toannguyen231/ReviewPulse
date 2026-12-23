@@ -1,6 +1,8 @@
-import { AlertOctagon, Download, FileCode2, Lightbulb, ThumbsUp } from 'lucide-react';
+import { useState } from 'react';
+import { AlertOctagon, Check, Download, FileCode2, Lightbulb, Send, ThumbsUp } from 'lucide-react';
 import { downloadCsvReport, downloadMarkdownReport } from '../api';
 import type { AnalysisResult } from '../types';
+import { buildZaloActionSummary } from '../utils/analytics';
 import { useUiFeedback } from './UiFeedback';
 
 interface ActionPlanSectionProps {
@@ -9,7 +11,23 @@ interface ActionPlanSectionProps {
 
 export function ActionPlanSection({ result }: ActionPlanSectionProps) {
   const { toast } = useUiFeedback();
+  const [zaloCopied, setZaloCopied] = useState(false);
   const { action_report: report, praise_points: praisePoints, pain_points: painPoints } = result;
+
+  const handleCopyZalo = async () => {
+    const summary = buildZaloActionSummary(result);
+    try {
+      await navigator.clipboard.writeText(summary);
+      setZaloCopied(true);
+      toast.success(
+        'Đã sao chép bản giao việc gửi Zalo!',
+        'Chia sẵn 3 phần: Kho/Xưởng — CSKH — Mô tả/Ảnh, dán thẳng vào nhóm Zalo là dùng ngay.',
+      );
+      setTimeout(() => setZaloCopied(false), 2000);
+    } catch {
+      toast.warning('Không thể tự động sao chép', 'Trình duyệt chặn quyền clipboard, hãy thử lại.');
+    }
+  };
 
   return (
     <section
@@ -29,11 +47,23 @@ export function ActionPlanSection({ result }: ActionPlanSectionProps) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => void handleCopyZalo()}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors duration-150 hover:bg-blue-900"
+          >
+            {zaloCopied ? (
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{zaloCopied ? 'Đã sao chép gửi Zalo' : 'Copy tóm tắt gửi Zalo'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => {
               downloadCsvReport(result);
               toast.success('Đã xuất báo cáo CSV', 'Tệp mở trực tiếp bằng Excel hiển thị chuẩn tiếng Việt.');
             }}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--color-primary)] transition-colors duration-150 hover:bg-blue-50"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 transition-colors duration-150 hover:bg-slate-50 hover:text-slate-900"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Xuất CSV</span>
@@ -44,10 +74,10 @@ export function ActionPlanSection({ result }: ActionPlanSectionProps) {
               downloadMarkdownReport(result);
               toast.success('Đã xuất báo cáo Markdown (.md)');
             }}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white transition-colors duration-150 hover:bg-blue-900"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 transition-colors duration-150 hover:bg-slate-50 hover:text-slate-900"
           >
             <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Xuất Markdown (.md)</span>
+            <span>Xuất .md</span>
           </button>
         </div>
       </div>

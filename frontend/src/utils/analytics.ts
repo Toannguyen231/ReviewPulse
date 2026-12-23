@@ -4,6 +4,7 @@ export type NavTab =
   | 'overview'
   | 'ingest'
   | 'compare'
+  | 'progress'
   | 'vision'
   | 'optimizer'
   | 'alerts'
@@ -218,4 +219,384 @@ export function reportItem(result: AnalysisResult, savedAt = new Date().toISOStr
     healthScore: computeHealthScore(result).score,
     result,
   };
+}
+
+export interface ProductTrackGroup {
+  key: string;
+  matchType: 'url' | 'title';
+  productTitle: string;
+  platform: PlatformId;
+  sourceUrl: string;
+  scans: SavedReportItem[]; // sorted chronologically: oldest -> newest
+  healthDelta: number;
+  negDelta: number;
+}
+
+export function canonicalProductKey(
+  sourceUrl?: string,
+  productTitle?: string,
+): { key: string; matchType: 'url' | 'title' } {
+  const rawUrl = (sourceUrl ?? '').trim();
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+        const path = parsed.pathname;
+        if (host === 'shopee.vn') {
+          const m = path.match(/-i\.(\d+)\.(\d+)\/?$/) || path.match(/^\/product\/(\d+)\/(\d+)\/?$/);
+          if (m) return { key: `url:shopee:${m[1]}:${m[2]}`, matchType: 'url' };
+        }
+        if (host === 'tiktok.com' || host === 'shop.tiktok.com') {
+          const m = path.match(/^\/(?:view\/product|shop\/product|product)\/(\d+)/);
+          if (m) return { key: `url:tiktok:${m[1]}`, matchType: 'url' };
+        }
+        if (host === 'lazada.vn') {
+          const m = path.match(/-i(\d+)/);
+          if (m) return { key: `url:lazada:${m[1]}`, matchType: 'url' };
+        }
+        if (host === 'tiki.vn') {
+          const m = path.match(/-p(\d+)\.html$/);
+          if (m) return { key: `url:tiki:${m[1]}`, matchType: 'url' };
+        }
+        return { key: `url:${host}${path.replace(/\/$/, '')}`, matchType: 'url' };
+      }
+    } catch {
+      // Fall through to title normalization
+    }
+  }
+  const normalizedTitle = (productTitle ?? '')
+    .toLowerCase()
+    .replace(/\.(csv|xlsx|xls)$/i, '')
+    .replace(/\b20\d{2}[-_/]\d{1,2}[-_/]\d{1,2}\b/g, '')
+    .replace(/\b(?:lan|lần|dot|đợt)\s*\d+\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { key: `title:${normalizedTitle || 'untitled'}`, matchType: 'title' };
+}
+
+export function groupReportsByProduct(reports: SavedReportItem[]): ProductTrackGroup[] {
+  const map = new Map<string, { matchType: 'url' | 'title'; scans: SavedReportItem[] }>();
+  for (const item of reports) {
+    const { key, matchType } = canonicalProductKey(item.result.source_url, item.productTitle);
+    const entry = map.get(key);
+    if (entry) {
+      entry.scans.push(item);
+    } else {
+      map.set(key, { matchType, scans: [item] });
+    }
+  }
+
+  const groups: ProductTrackGroup[] = [];
+  for (const [key, { matchType, scans }] of map.entries()) {
+    const chronological = [...scans].sort(
+      (a, b) => new Date(a.savedAt).getTime() - new Date(b.savedAt).getTime(),
+    );
+    const first = chronological[0];
+    const latest = chronological[chronological.length - 1];
+    groups.push({
+      key,
+      matchType,
+      productTitle: latest.productTitle,
+      platform: latest.platform,
+      sourceUrl: latest.result.source_url || first.result.source_url || '',
+      scans: chronological,
+      healthDelta: latest.healthScore - first.healthScore,
+      negDelta: Number(
+        (latest.result.kpis.negative_pct - first.result.kpis.negative_pct).toFixed(1),
+      ),
+    });
+  }
+
+  groups.sort((a, b) => {
+    const aMulti = a.scans.length >= 2 ? 1 : 0;
+    const bMulti = b.scans.length >= 2 ? 1 : 0;
+    if (aMulti !== bMulti) return bMulti - aMulti;
+    const aTime = new Date(a.scans[a.scans.length - 1].savedAt).getTime();
+    const bTime = new Date(b.scans[b.scans.length - 1].savedAt).getTime();
+    return bTime - aTime;
+  });
+
+  return groups;
+}
+
+export interface SourcingVerdict {
+  level: 'import' | 'caution' | 'avoid';
+  label: string;
+  reason: string;
+  productDefectPct: number;
+  opsDefectPct: number;
+  missingLowStars: boolean;
+}
+
+const CORE_PRODUCT_CATS = new Set(['Chất lượng sản phẩm', 'Kích cỡ / Form dáng']);
+const OPS_LISTING_CATS = new Set([
+  'Đóng gói & Bảo quản',
+  'Mô tả không đúng thực tế',
+  'Giao hàng & Vận chuyển',
+  'Tư vấn & CSKH',
+]);
+
+export function computeSourcingVerdict(result: AnalysisResult): SourcingVerdict {
+  const valid = Math.max(1, result.kpis.valid_reviews);
+  let coreHits = 0;
+  let opsHits = 0;
+  let lowStarCount = 0;
+
+  for (const rev of result.reviews) {
+    if (rev.rating !== null && rev.rating <= 3) lowStarCount += 1;
+    if (rev.sentiment === 'negative' || rev.sentiment === 'neutral') {
+      if (rev.categories.some((c) => CORE_PRODUCT_CATS.has(c))) coreHits += 1;
+      if (rev.categories.some((c) => OPS_LISTING_CATS.has(c))) opsHits += 1;
+    }
+  }
+
+  const productDefectPct = Number(((coreHits / valid) * 100).toFixed(1));
+  const opsDefectPct = Number(((opsHits / valid) * 100).toFixed(1));
+  const negPct = result.kpis.negative_pct;
+  const missingLowStars = lowStarCount === 0 && result.kpis.negative_count === 0;
+
+  if (productDefectPct >= 25 || negPct >= 40) {
+    return {
+      level: 'avoid',
+      label: 'Tránh nhập',
+      reason: `Lỗi gốc sản phẩm/size chiếm ${productDefectPct}% và tỷ lệ tiêu cực ${negPct.toFixed(1)}% — rủi ro hoàn hàng rất cao nếu nhập nguyên mẫu hiện tại.`,
+      productDefectPct,
+      opsDefectPct,
+      missingLowStars,
+    };
+  }
+
+  if (negPct >= 15 || productDefectPct >= 12 || opsDefectPct >= 15) {
+    const focus =
+      productDefectPct >= opsDefectPct
+        ? 'lỗi gốc từ xưởng/chất liệu/form size'
+        : 'lỗi đóng gói, mô tả hoặc vận hành kho (có thể sửa nhanh)';
+    return {
+      level: 'caution',
+      label: 'Cẩn trọng — cần sửa xưởng',
+      reason: `Lỗi tập trung ở ${focus} (lỗi gốc ${productDefectPct}% · đóng gói/mô tả ${opsDefectPct}%). Cần test mẫu & chốt lại quy cách trước khi nhập lô lớn.`,
+      productDefectPct,
+      opsDefectPct,
+      missingLowStars,
+    };
+  }
+
+  return {
+    level: 'import',
+    label: 'Nên nhập',
+    reason: missingLowStars
+      ? 'Mẫu hiện tại chưa có đánh giá 1–3 sao nên tạm thời chưa ghi nhận lỗi — hãy quét thêm tab 1–3 sao để chắc chắn trước khi nhập lớn.'
+      : `Lỗi gốc sản phẩm (${productDefectPct}%) và tỷ lệ tiêu cực (${negPct.toFixed(1)}%) ở mức thấp — đủ điều kiện nhập test và đẩy quảng cáo.`,
+    productDefectPct,
+    opsDefectPct,
+    missingLowStars,
+  };
+}
+
+export interface ReturnLossEstimate {
+  monthlyOrders: number;
+  avgFeeVnd: number;
+  returnRatePct: number;
+  estimatedReturns: number;
+  monthlyLossVnd: number;
+  potentialSavingVnd: number;
+}
+
+export function estimateMonthlyReturnLoss(
+  monthlyOrders: number,
+  avgFeeVnd: number,
+  returnRatePct: number,
+): ReturnLossEstimate {
+  const safeOrders = Math.max(0, Math.round(Number.isFinite(monthlyOrders) ? monthlyOrders : 0));
+  const safeFee = Math.max(0, Math.round(Number.isFinite(avgFeeVnd) ? avgFeeVnd : 0));
+  const safeRate = Math.max(0, Math.min(100, Number.isFinite(returnRatePct) ? returnRatePct : 0));
+  const estimatedReturns = Math.round((safeOrders * safeRate) / 100);
+  const monthlyLossVnd = estimatedReturns * safeFee;
+  return {
+    monthlyOrders: safeOrders,
+    avgFeeVnd: safeFee,
+    returnRatePct: Number(safeRate.toFixed(1)),
+    estimatedReturns,
+    monthlyLossVnd,
+    potentialSavingVnd: Math.round(monthlyLossVnd * 0.5),
+  };
+}
+
+export function buildZaloActionSummary(result: AnalysisResult): string {
+  const title = result.product_title?.trim() || 'Sản phẩm đang kiểm tra';
+  const health = computeHealthScore(result);
+  const verdict = computeSourcingVerdict(result);
+  const variants = computeVariantRisk(result.reviews).filter((v) => v.negativeCount > 0);
+  const recs = result.action_report.recommendations;
+
+  const warehouseLines: string[] = [];
+  const cskhLines: string[] = [];
+  const listingLines: string[] = [];
+
+  for (const rec of recs) {
+    const areaLower = `${rec.area} ${rec.title}`.toLowerCase();
+    const bullet = `- [${rec.priority}] ${rec.title}: ${rec.concrete_action.split(/[.!?]\s+/)[0]}.`;
+    if (/(cskh|tư vấn|chăm sóc|chat|phản hồi|khiếu nại)/.test(areaLower)) {
+      cskhLines.push(bullet);
+    } else if (/(mô tả|seo|ảnh|hình ảnh|nội dung|tiêu đề|định vị|giá)/.test(areaLower)) {
+      listingLines.push(bullet);
+    } else {
+      warehouseLines.push(bullet);
+    }
+  }
+
+  if (variants[0]) {
+    warehouseLines.unshift(
+      `- Phân loại rủi ro cao nhất: "${variants[0].variant}" (${variants[0].negativeCount}/${variants[0].total} đánh giá tiêu cực — lỗi chính: ${variants[0].topIssue}).`,
+    );
+  }
+  if (warehouseLines.length === 0) {
+    warehouseLines.push(
+      `- Kiểm tra QC lô hàng theo lỗi #1: ${result.kpis.top_pain_point} (${result.kpis.top_pain_point_pct.toFixed(1)}%).`,
+    );
+  }
+  if (cskhLines.length === 0) {
+    cskhLines.push(
+      `- Chủ động nhắn xác nhận phân loại/size với khách trước khi đóng đơn và phản hồi sớm các đánh giá 1–2 sao về ${result.kpis.top_pain_point.toLowerCase()}.`,
+    );
+  }
+  if (listingLines.length === 0) {
+    const topPraise = result.praise_points[0]?.category;
+    listingLines.push(
+      `- Bổ sung ảnh chụp thật, thông số rõ ràng để chặn hiểu nhầm về ${result.kpis.top_pain_point.toLowerCase()}${
+        topPraise ? ` và nhấn mạnh điểm mạnh "${topPraise}" ngay ảnh bìa.` : '.'
+      }`,
+    );
+  }
+
+  return [
+    `[GIAO VIỆC VẬN HÀNH] ${title}`,
+    `Điểm sức khỏe: ${health.score}/100 | Tiêu cực: ${result.kpis.negative_pct.toFixed(1)}% (${result.kpis.negative_count}/${result.kpis.valid_reviews} review) | Đánh giá: ${verdict.label}`,
+    '',
+    '1. KHO / XƯỞNG CẦN SỬA:',
+    ...warehouseLines.slice(0, 3),
+    '',
+    '2. CSKH CẦN LƯU Ý:',
+    ...cskhLines.slice(0, 3),
+    '',
+    '3. MÔ TẢ / ẢNH CẦN BỔ SUNG:',
+    ...listingLines.slice(0, 3),
+  ].join('\n');
+}
+
+export interface PreShipQcItem {
+  id: string;
+  tag: string;
+  task: string;
+}
+
+export function buildPreShipQcChecklist(result: AnalysisResult): PreShipQcItem[] {
+  const items: PreShipQcItem[] = [];
+  const painCats = new Set(result.pain_points.map((p) => p.category));
+  const topVariant = computeVariantRisk(result.reviews).find((v) => v.negativeCount > 0);
+
+  if (topVariant) {
+    items.push({
+      id: 'qc-sku',
+      tag: `SKU rủi ro: ${topVariant.variant}`,
+      task: `Kiểm tra kỹ gấp đôi phân loại "${topVariant.variant}" (đang có ${topVariant.negativePct}% tiêu cực, lỗi chính: ${topVariant.topIssue}) trước khi dán vận đơn.`,
+    });
+  }
+  if (painCats.has('Chất lượng sản phẩm')) {
+    items.push({
+      id: 'qc-quality',
+      tag: 'Chất lượng hàng',
+      task: 'Soi kỹ bề mặt sản phẩm (đường may, chỉ thừa, vết bẩn/ố, nứt vỡ, hoạt động cơ bản) dưới đèn sáng trước khi cho vào túi.',
+    });
+  }
+  if (painCats.has('Đóng gói & Bảo quản')) {
+    items.push({
+      id: 'qc-pack',
+      tag: 'Đóng gói chống sốc',
+      task: 'Bọc đủ lớp xốp nổ/chống sốc và dùng hộp carton cứng cho đơn giao xa; kiểm tra kín băng keo, không rách túi hay bám mùi ẩm.',
+    });
+  }
+  if (painCats.has('Kích cỡ / Form dáng')) {
+    items.push({
+      id: 'qc-size',
+      tag: 'Kiểm size / tem nhãn',
+      task: 'Đối chiếu đúng tem size/kích thước thực tế trên sản phẩm với phiếu in đơn hàng (tránh gắn nhầm tem hoặc giao lệch size).',
+    });
+  }
+  if (painCats.has('Giao hàng & Vận chuyển')) {
+    items.push({
+      id: 'qc-ship',
+      tag: 'Đối soát 2 bước',
+      task: 'Kiểm đếm đủ số lượng, phụ kiện/quà tặng đi kèm và quay video đóng gói rõ mã vận đơn để có bằng chứng đối soát với ĐVVC.',
+    });
+  }
+  if (painCats.has('Mô tả không đúng thực tế')) {
+    items.push({
+      id: 'qc-match',
+      tag: 'Đúng màu / phân loại',
+      task: 'Kiểm tra đúng mã màu, kiểu dáng và phiên bản giống phân loại khách đã chọn trên đơn trước khi niêm phong.',
+    });
+  }
+
+  if (items.length < 3) {
+    items.push(
+      {
+        id: 'qc-default-1',
+        tag: 'Kiểm ngoại quan',
+        task: 'Kiểm tra nhanh ngoại quan sạch sẽ, không móp méo hay thiếu phụ kiện trước khi đóng túi.',
+      },
+      {
+        id: 'qc-default-2',
+        tag: 'Đối chiếu phiếu đơn',
+        task: 'So khớp đúng phân loại màu/size và số lượng trên phiếu in đơn hàng trước khi bàn giao shipper.',
+      },
+      {
+        id: 'qc-default-3',
+        tag: 'Video đóng gói',
+        task: 'Quay video ngắn lúc gói đơn rõ mã vận đơn để bảo vệ shop khi phát sinh khiếu nại vận chuyển.',
+      },
+    );
+  }
+  return items.slice(0, 6);
+}
+
+export interface PreShipChatScript {
+  id: string;
+  title: string;
+  trigger: string;
+  message: string;
+}
+
+export function buildPreShipChatScripts(result: AnalysisResult): PreShipChatScript[] {
+  const title = result.product_title?.trim() || 'sản phẩm';
+  const painCats = new Set(result.pain_points.map((p) => p.category));
+  const scripts: PreShipChatScript[] = [];
+
+  if (painCats.has('Kích cỡ / Form dáng')) {
+    scripts.push({
+      id: 'chat-size',
+      title: 'Xác nhận lại Size / Form trước khi đóng đơn',
+      trigger: 'Gửi ngay khi đơn có phân loại size (chặn hoàn vì chật/rộng)',
+      message: `Chào bạn, shop đã nhận đơn "${title}" của bạn rồi ạ! Vì mẫu này khách hay phân vân về form dáng, bạn cho shop xin nhanh chiều cao + cân nặng để kho kiểm tra đúng size vừa nhất trước khi bàn giao shipper nhé. Nếu bạn đã chọn chuẩn theo bảng size thì bỏ qua tin nhắn này, kho sẽ đóng gửi ngay ạ!`,
+    });
+  }
+
+  if (painCats.has('Mô tả không đúng thực tế') || painCats.has('Giao hàng & Vận chuyển')) {
+    scripts.push({
+      id: 'chat-variant',
+      title: 'Xác nhận đúng Màu sắc / Phân loại & Phụ kiện',
+      trigger: 'Gửi trước khi in vận đơn (chặn hoàn vì đặt nhầm màu/nhầm mẫu)',
+      message: `Chào bạn, cảm ơn bạn đã đặt "${title}" tại shop! Trước khi kho đóng gói gửi đi, shop xin xác nhận lại đúng phân loại/màu sắc bạn đã đặt trong đơn hàng (màu chụp ánh sáng thường có thể chênh nhẹ tùy màn hình). Nếu cần đổi phân loại hoặc có lưu ý riêng, bạn nhắn lại shop ngay trong hôm nay để kho hỗ trợ chuẩn nhất nhé!`,
+    });
+  }
+
+  scripts.push({
+    id: 'chat-unbox',
+    title: 'Nhắc kiểm tra & quay video mở hộp (phòng rủi ro vận chuyển)',
+    trigger: 'Gửi tự động khi đơn chuyển trạng thái Đang chuẩn bị hàng',
+    message: `Chào bạn, đơn "${title}" của bạn đang được kho kiểm tra kỹ và bọc chống sốc cẩn thận trước khi giao cho đơn vị vận chuyển. Khi nhận hàng, bạn nhớ quay lại một đoạn video ngắn lúc mở hộp nhé — nếu có bất kỳ vấn đề nào về ngoại quan hay sản phẩm, nhắn ngay cho shop để CSKH xử lý ưu tiên trong ngày cho bạn ạ!`,
+  });
+
+  return scripts;
 }

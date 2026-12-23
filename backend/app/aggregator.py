@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 import re
 from typing import Any
 
-from .schemas import ISSUE_CATEGORIES, ClassifiedItem, SentimentKey
+from .schemas import ISSUE_CATEGORIES, AnalysisResult, ClassifiedItem, SentimentKey
 
 _ISO_DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
 _VN_DATE_RE = re.compile(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4})")
@@ -228,6 +228,7 @@ def aggregate_results(
                 "categories": clean_cats,
                 "key_quote": quote,
                 "summary_point": item.summary_point,
+                "images": list(row.get("images") or []),
             }
         )
 
@@ -356,5 +357,195 @@ def aggregate_results(
             "pain_points": pain_share_note,
             "praise_points": praise_context,
             "variant_risks": variant_risks[:5],
+        },
+    }
+
+
+def compute_health_score_py(result: AnalysisResult) -> int:
+    """Deterministic 0-100 health score matching the frontend analytics utility."""
+    neg_pct = float(result.kpis.negative_pct)
+    top_pain_pct = float(result.kpis.top_pain_point_pct)
+    rated = [
+        int(r.rating)
+        for r in result.reviews
+        if r.rating is not None and 1 <= int(r.rating) <= 5
+    ]
+    avg_star = (sum(rated) / len(rated)) if rated else None
+    score = 100.0 - neg_pct * 1.15 - max(0.0, top_pain_pct - 15.0) * 0.45
+    if avg_star is not None:
+        star_score = (avg_star / 5.0) * 100.0
+        score = score * 0.65 + star_score * 0.35
+    return max(12, min(99, int(round(score))))
+
+
+def aggregate_market_sessions(sessions: list[AnalysisResult]) -> dict[str, Any]:
+    """Pure Python cross-competitor aggregation across 2-5 saved product reports."""
+    n = len(sessions)
+    total_reviews = sum(s.kpis.total_reviews for s in sessions)
+    total_valid = sum(s.kpis.valid_reviews for s in sessions)
+    total_spam = sum(s.kpis.spam_filtered_count for s in sessions)
+    total_negative = sum(s.kpis.negative_count for s in sessions)
+    avg_negative_pct = _pct(total_negative, total_valid)
+
+    competitors: list[dict[str, Any]] = []
+    pain_by_cat: dict[str, dict[str, Any]] = {}
+    praise_by_cat: dict[str, dict[str, Any]] = {}
+
+    for idx, sess in enumerate(sessions, start=1):
+        title = (sess.product_title or "").strip() or f"Đối thủ #{idx}"
+        competitors.append(
+            {
+                "session_id": sess.session_id,
+                "product_title": title,
+                "source_url": sess.source_url,
+                "total_reviews": sess.kpis.total_reviews,
+                "valid_reviews": sess.kpis.valid_reviews,
+                "negative_pct": sess.kpis.negative_pct,
+                "health_score": compute_health_score_py(sess),
+                "top_pain_point": sess.kpis.top_pain_point,
+                "top_pain_point_pct": sess.kpis.top_pain_point_pct,
+            }
+        )
+
+        for p in sess.pain_points:
+            entry = pain_by_cat.setdefault(
+                p.category,
+                {
+                    "affected": 0,
+                    "mentions": 0,
+                    "max_pct": 0.0,
+                    "quotes": [],
+                    "cells": {},
+                },
+            )
+            if p.count > 0:
+                entry["affected"] += 1
+            entry["mentions"] += p.count
+            entry["max_pct"] = max(entry["max_pct"], float(p.percentage))
+            entry["cells"][sess.session_id] = {
+                "session_id": sess.session_id,
+                "product_title": title,
+                "count": p.count,
+                "percentage": float(p.percentage),
+            }
+            for q in p.quotes[:2]:
+                clean_q = q.strip()
+                if clean_q and clean_q not in entry["quotes"] and len(entry["quotes"]) < 4:
+                    entry["quotes"].append(clean_q)
+
+        for pr in sess.praise_points:
+            entry = praise_by_cat.setdefault(
+                pr.category,
+                {
+                    "affected": 0,
+                    "mentions": 0,
+                    "quotes": [],
+                },
+            )
+            if pr.count > 0:
+                entry["affected"] += 1
+            entry["mentions"] += pr.count
+            for q in pr.quotes[:2]:
+                clean_q = q.strip()
+                if clean_q and clean_q not in entry["quotes"] and len(entry["quotes"]) < 4:
+                    entry["quotes"].append(clean_q)
+
+    market_pains: list[dict[str, Any]] = []
+    for cat, info in pain_by_cat.items():
+        cells = []
+        for comp in competitors:
+            cell = info["cells"].get(
+                comp["session_id"],
+                {
+                    "session_id": comp["session_id"],
+                    "product_title": comp["product_title"],
+                    "count": 0,
+                    "percentage": 0.0,
+                },
+            )
+            cells.append(cell)
+        market_pains.append(
+            {
+                "category": cat,
+                "affected_competitors": info["affected"],
+                "total_competitors": n,
+                "total_mentions": info["mentions"],
+                "market_pct": _pct(info["mentions"], total_valid),
+                "max_competitor_pct": round(info["max_pct"], 1),
+                "quotes": info["quotes"],
+                "per_competitor": cells,
+            }
+        )
+    market_pains.sort(
+        key=lambda row: (
+            row["category"] != "Khác",
+            row["affected_competitors"],
+            row["total_mentions"],
+            row["market_pct"],
+        ),
+        reverse=True,
+    )
+
+    market_praises: list[dict[str, Any]] = []
+    for cat, info in praise_by_cat.items():
+        market_praises.append(
+            {
+                "category": cat,
+                "affected_competitors": info["affected"],
+                "total_competitors": n,
+                "total_mentions": info["mentions"],
+                "market_pct": _pct(info["mentions"], total_valid),
+                "quotes": info["quotes"],
+            }
+        )
+    market_praises.sort(
+        key=lambda row: (row["affected_competitors"], row["total_mentions"], row["market_pct"]),
+        reverse=True,
+    )
+
+    return {
+        "competitor_count": n,
+        "total_reviews": total_reviews,
+        "total_valid_reviews": total_valid,
+        "total_spam_filtered": total_spam,
+        "avg_negative_pct": avg_negative_pct,
+        "competitors": competitors,
+        "market_pains": market_pains,
+        "market_praises": market_praises,
+        "_llm_context": {
+            "competitor_count": n,
+            "total_reviews": total_reviews,
+            "total_valid_reviews": total_valid,
+            "avg_negative_pct": avg_negative_pct,
+            "competitors": [
+                {
+                    "product_title": c["product_title"],
+                    "valid_reviews": c["valid_reviews"],
+                    "negative_pct": c["negative_pct"],
+                    "health_score": c["health_score"],
+                    "top_pain_point": c["top_pain_point"],
+                }
+                for c in competitors
+            ],
+            "systemic_market_pains": [
+                {
+                    "category": p["category"],
+                    "affected_competitors": f"{p['affected_competitors']}/{p['total_competitors']}",
+                    "total_mentions": p["total_mentions"],
+                    "market_pct": p["market_pct"],
+                    "sample_quotes": p["quotes"][:3],
+                }
+                for p in market_pains[:6]
+            ],
+            "top_buying_triggers": [
+                {
+                    "category": p["category"],
+                    "affected_competitors": f"{p['affected_competitors']}/{p['total_competitors']}",
+                    "total_mentions": p["total_mentions"],
+                    "market_pct": p["market_pct"],
+                    "sample_quotes": p["quotes"][:2],
+                }
+                for p in market_praises[:4]
+            ],
         },
     }

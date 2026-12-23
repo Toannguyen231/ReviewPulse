@@ -10,8 +10,8 @@ import pytest
 from app import auth, mailer, storage
 
 
-CREDENTIALS = {"email": "shop@example.com", "password": "local-test-password"}
-OTHER = {"email": "invited@example.com", "password": "local-test-password"}
+CREDENTIALS = {"email": "shop@example.com", "password": "LocalTest!Pass2026"}
+OTHER = {"email": "invited@example.com", "password": "LocalTest!Pass2026"}
 
 
 def bearer(response):
@@ -140,7 +140,7 @@ def test_reset_anonymous_response_and_all_pending_pair_codes_revoked(client, mon
     unknown = client.post("/api/auth/send-otp", json={**reset, "email": OTHER["email"]})
     result = client.post("/api/auth/send-otp", json=reset)
     assert unknown.json() == result.json() and resend.call_count == 1
-    data = {"email": reset["email"], "otp_code": "918321", "new_password": "new-shop-password"}
+    data = {"email": reset["email"], "otp_code": "918321", "new_password": "FreshVault!Key2026"}
     assert client.post("/api/auth/reset-password", json=data).status_code == 200
     assert client.post("/api/auth/reset-password", json=data).status_code == 400
     assert client.post("/api/auth/extension-exchange", json={"code": pairing}).status_code == 401

@@ -20,12 +20,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import AnyHttpUrl
 
-from .aggregator import aggregate_results
+from .aggregator import aggregate_market_sessions, aggregate_results
 from .ai_service import (
     BATCH_SIZE,
     PROJECT_ROOT,
     PUBLIC_AI_BRAND,
     PUBLIC_FALLBACK_BRAND,
+    analyze_market_with_fallback,
     analyze_vision_with_fallback,
     build_sample_defect_case,
     classify_batch_with_fallback,
@@ -36,9 +37,14 @@ from .ai_service import (
 )
 from .alerts import (
     _validate_safe_webhook_url,
+    compute_monitor_review_hash,
+    find_urgent_keyword_matches,
+    find_urgent_matches_in_monitor_reviews,
     format_alert_digest,
+    format_monitor_alert_digest,
     is_valid_telegram_chat_id,
     is_valid_telegram_token,
+    send_monitor_alert,
     send_or_simulate_alert,
 )
 from .auth import (
@@ -56,7 +62,18 @@ from .auth import (
     verify_password_constant_time,
 )
 from .cleaner import filter_spam_reviews, parse_csv_path, parse_raw_text, parse_uploaded_bytes
-from .inputs import BodyLimit, clean_image, production, source_link, test_inputs, validate_rows
+from .inputs import (
+    BodyLimit,
+    clean_image,
+    fetch_safe_review_image,
+    production,
+    sanitize_review_image_list,
+    sanitize_review_image_url,
+    sanitize_upload_filename,
+    source_link,
+    test_inputs,
+    validate_rows,
+)
 from .limits import (
     DailyQuota,
     LimitedShop,
@@ -71,6 +88,7 @@ from .limits import (
 from .mailer import get_google_client_id, is_email_delivery_enabled
 from .sampling import prepare_sample, rating_counts, report_context
 from .schemas import (
+    DEFAULT_URGENT_KEYWORDS,
     MAX_EXTENSION_ROWS,
     AccountProfileResponse,
     AccountProfileUpdateInput,
@@ -100,6 +118,10 @@ from .schemas import (
     ExtensionAnalyzeRequest,
     ListingRewriteRequest,
     ListingRewriteResponse,
+    MarketAnalyzeRequest,
+    MarketAnalyzeResponse,
+    MonitorCheckRequest,
+    MonitorCheckResponse,
     OrderStatus,
     PromoCodeCreateInput,
     PromoCodeItem,
@@ -107,8 +129,10 @@ from .schemas import (
     PromoPreviewResponse,
     RedeemCodeInput,
     RedeemCodeResponse,
+    SessionTagInput,
     SystemAnnouncementResponse,
     VisionAnalyzeResponse,
+    VisionAnalyzeUrlsRequest,
 )
 from .storage import (
     BillingConflict,
@@ -129,11 +153,13 @@ from .storage import (
     clear_user_reports,
     create_billing_order,
     delete_alert_settings,
+    delete_monitored_product,
     delete_own_account,
     delete_session_db,
     export_user_account_data,
     get_account_profile,
     get_alert_settings_raw,
+    get_monitored_product_raw,
     get_public_announcement,
     get_session_db,
     get_system_settings,
@@ -141,6 +167,7 @@ from .storage import (
     init_db,
     list_alert_logs,
     list_all_billing_orders,
+    list_monitored_products,
     list_sessions_db,
     list_user_auth_sessions,
     mask_secret_token,
@@ -156,7 +183,9 @@ from .storage import (
     update_account_profile,
     update_alert_settings,
     update_billing_settings,
+    update_session_tag_db,
     update_system_settings,
+    upsert_monitored_product,
 )
 
 SAMPLE_CSV_PATH: Path = PROJECT_ROOT / "sample_shopee_reviews.csv"
@@ -172,12 +201,18 @@ def _save_session(user_id: str, result: AnalysisResult) -> AnalysisResult:
     save_session_db(user_id, saved)
     try:
         cfg = get_alert_settings_raw(user_id)
-        if (
-            cfg["enabled"]
-            and saved.kpis.negative_pct >= cfg["negative_pct_threshold"]
-            and saved.kpis.negative_count >= cfg["min_negative_reviews"]
-        ):
-            send_or_simulate_alert(user_id, saved, cfg, dry_run=False)
+        if cfg["enabled"]:
+            urgent_matches = find_urgent_keyword_matches(
+                saved, cfg.get("urgent_keywords", DEFAULT_URGENT_KEYWORDS)
+            )
+            threshold_hit = (
+                saved.kpis.negative_pct >= cfg["negative_pct_threshold"]
+                and saved.kpis.negative_count >= cfg["min_negative_reviews"]
+            )
+            if threshold_hit or urgent_matches:
+                send_or_simulate_alert(
+                    user_id, saved, cfg, dry_run=False, urgent_matches=urgent_matches
+                )
     except Exception as exc:
         logger.warning("Automatic alert failed for session %s (%s)", saved.session_id, type(exc).__name__)
     return saved
@@ -471,6 +506,7 @@ def analyze_extension(req: ExtensionAnalyzeRequest, shop: LimitedShop) -> Analys
                 "author": (item.author or "").strip(),
                 "variant": (item.variant or "").strip(),
                 "comment": (item.comment or "").strip(),
+                "images": sanitize_review_image_list(item.images, limit=4),
             }
         )
 
@@ -514,6 +550,15 @@ def delete_session(session_id: str, shop: CurrentShop) -> dict[str, Any]:
     return {"deleted": True, "session_id": session_id}
 
 
+@app.post("/api/sessions/{session_id}/tag")
+def update_session_tag(
+    session_id: str, inp: SessionTagInput, shop: CurrentShop
+) -> dict[str, Any]:
+    if not update_session_tag_db(shop.id, session_id, inp.sku_tag):
+        raise HTTPException(404, "Không tìm thấy báo cáo.")
+    return {"session_id": session_id, "sku_tag": inp.sku_tag}
+
+
 @app.post("/api/listing/rewrite", response_model=ListingRewriteResponse)
 def rewrite_listing(req: ListingRewriteRequest, shop: LimitedShop) -> ListingRewriteResponse:
     enriched_req = req.model_copy()
@@ -532,14 +577,41 @@ def rewrite_listing(req: ListingRewriteRequest, shop: LimitedShop) -> ListingRew
     return rewrite_listing_with_fallback(enriched_req, demo_reason=reason)
 
 
+@app.post("/api/market/analyze", response_model=MarketAnalyzeResponse)
+def analyze_market_gap(req: MarketAnalyzeRequest, shop: LimitedShop) -> MarketAnalyzeResponse:
+    unique_ids: list[str] = []
+    for raw_id in req.session_ids:
+        sid = raw_id.strip()
+        if sid and sid not in unique_ids:
+            unique_ids.append(sid)
+    if len(unique_ids) < 2:
+        raise HTTPException(400, "Vui lòng chọn ít nhất 2 báo cáo đối thủ khác nhau để soi gộp ngành hàng.")
+    if len(unique_ids) > 5:
+        raise HTTPException(400, "Mỗi lần soi gộp hỗ trợ tối đa 5 sản phẩm đối thủ.")
+
+    sessions = [_owned_session(shop.id, sid) for sid in unique_ids]
+    market_agg = aggregate_market_sessions(sessions)
+    niche_name = req.niche_name.strip() or sessions[0].product_title.strip() or "Ngách sản phẩm"
+    chars = len(json.dumps(market_agg["_llm_context"], ensure_ascii=False))
+    reason = reserve_ai(shop.id, "tools", chars=chars)
+    return analyze_market_with_fallback(
+        niche_name=niche_name,
+        target_channel=req.target_channel,
+        market_agg=market_agg,
+        demo_reason=reason,
+    )
+
+
 @app.post("/api/vision/analyze", response_model=VisionAnalyzeResponse)
 async def vision_analyze(
     shop: LimitedShop,
     files: list[UploadFile] = File(default=[]),
     review_comments: str | None = Form(default=None),
+    product_title: str | None = Form(default=None),
     sample_case: str | None = Form(default=None),
 ) -> VisionAnalyzeResponse:
     comment_text = (review_comments or "").strip()
+    title_text = (product_title or "").strip()[:500]
     if len(comment_text) > 150_000:
         raise HTTPException(413, "Bình luận ảnh tối đa 150.000 ký tự.")
     images: list[dict[str, Any]] = []
@@ -592,21 +664,87 @@ async def vision_analyze(
             images.append(
                 {
                     "name": f"anh_{len(images) + 1}.jpg",
+                    "display_name": sanitize_upload_filename(upload.filename, len(images) + 1),
                     "mime_type": "image/jpeg",
                     "bytes": await asyncio.to_thread(clean_image, data),
                 }
             )
 
-    chars = len(comment_text) + sum(len(image["name"]) for image in images)
+    chars = len(title_text) + len(comment_text) + sum(len(image["name"]) for image in images)
     reason = await asyncio.to_thread(reserve_ai, shop.id, "tools", chars=chars)
     return await asyncio.to_thread(
-        analyze_vision_with_fallback, images, comment_text, demo_reason=reason
+        analyze_vision_with_fallback,
+        images,
+        comment_text,
+        demo_reason=reason,
+        product_title=title_text,
+    )
+
+
+@app.post("/api/vision/analyze-urls", response_model=VisionAnalyzeResponse)
+async def vision_analyze_urls(
+    req: VisionAnalyzeUrlsRequest,
+    shop: LimitedShop,
+) -> VisionAnalyzeResponse:
+    items = req.items[:MAX_VISION_FILES]
+    validated: list[tuple[str, Any]] = []
+    for item in items:
+        clean_url = sanitize_review_image_url(item.url)
+        if not clean_url:
+            raise HTTPException(
+                400,
+                "Chỉ hỗ trợ soi ảnh trực tiếp từ máy chủ ảnh chính thức của Shopee, TikTok Shop, Lazada hoặc Tiki.",
+            )
+        validated.append((clean_url, item))
+
+    async def _download_and_clean(idx: int, clean_url: str, item: Any) -> dict[str, Any] | None:
+        try:
+            raw_bytes = await asyncio.to_thread(fetch_safe_review_image, clean_url, MAX_VISION_FILE_BYTES)
+            cleaned = await asyncio.to_thread(clean_image, raw_bytes)
+        except HTTPException:
+            return None
+        star_prefix = f"{item.rating}sao_" if item.rating else ""
+        return {
+            "name": f"anh_{idx}.jpg",
+            "display_name": f"anh_{star_prefix}{idx}.jpg",
+            "mime_type": "image/jpeg",
+            "bytes": cleaned,
+            "source_url": clean_url,
+            "review_comment": item.comment,
+            "rating": item.rating,
+            "variant": item.variant,
+        }
+
+    downloaded = await asyncio.gather(
+        *(_download_and_clean(idx, clean_url, item) for idx, (clean_url, item) in enumerate(validated, start=1))
+    )
+    images = [img for img in downloaded if img is not None]
+    if not images:
+        raise HTTPException(
+            400,
+            "Không tải được ảnh đánh giá từ sàn (link ảnh có thể đã hết hạn). Hãy tải ảnh về máy hoặc dán Ctrl + V trực tiếp.",
+        )
+
+    combined_comments = "\n".join(
+        f"[{img['name']}] ({img['rating']} sao - {img['variant'] or 'Không rõ phân loại'}): {img['review_comment']}"
+        for img in images
+        if img.get("review_comment")
+    )
+    chars = len(req.product_title) + len(combined_comments) + sum(len(image["name"]) for image in images)
+    reason = await asyncio.to_thread(reserve_ai, shop.id, "tools", chars=chars)
+    return await asyncio.to_thread(
+        analyze_vision_with_fallback,
+        images,
+        combined_comments,
+        demo_reason=reason,
+        product_title=req.product_title,
     )
 
 
 def _build_alert_config_response(user_id: str) -> AlertConfigResponse:
     cfg = get_alert_settings_raw(user_id)
     logs = list_alert_logs(user_id, limit=15)
+    monitored = list_monitored_products(user_id)
     raw_token = str(cfg.get("telegram_bot_token", ""))
     return AlertConfigResponse(
         enabled=bool(cfg.get("enabled", False)),
@@ -617,7 +755,9 @@ def _build_alert_config_response(user_id: str) -> AlertConfigResponse:
         webhook_url=str(cfg.get("webhook_url", "")),
         negative_pct_threshold=float(cfg.get("negative_pct_threshold", 25.0)),
         min_negative_reviews=int(cfg.get("min_negative_reviews", 3)),
+        urgent_keywords=list(cfg.get("urgent_keywords", DEFAULT_URGENT_KEYWORDS)),
         logs=logs,
+        monitored_products=monitored,
     )
 
 
@@ -647,6 +787,232 @@ def save_alerts_config(inp: AlertConfigInput, shop: CurrentShop) -> AlertConfigR
 @app.delete("/api/alerts/config", response_model=AlertConfigResponse)
 def reset_alerts_config(shop: CurrentShop) -> AlertConfigResponse:
     delete_alert_settings(shop.id)
+    return _build_alert_config_response(shop.id)
+
+
+@app.post("/api/alerts/monitor-check", response_model=MonitorCheckResponse)
+def monitor_check_alert(req: MonitorCheckRequest, shop: CurrentShop) -> MonitorCheckResponse:
+    """Lightweight incremental monitor check triggered by Chrome Extension Watchlist (0 AI quota)."""
+    now = int(time.time())
+    window_end = now - now % 300 + 300
+    if not reserve_usage("monitor_check", shop.id, now, window_end, 60):
+        raise HTTPException(
+            429,
+            "Quá nhiều lượt kiểm tra định kỳ trong 5 phút. Hệ thống sẽ thử lại ở chu kỳ sau.",
+            headers={"Retry-After": str(window_end - now)},
+        )
+
+    product_key = req.product_key.strip()[:256]
+    clean_url = source_link(req.source_url) if req.source_url else ""
+    existing = get_monitored_product_raw(shop.id, product_key)
+    existing_hashes: list[str] = list(existing["seen_hashes"]) if existing else []
+    existing_set = set(existing_hashes)
+    title = req.product_title.strip() or (existing["product_title"] if existing else "Sản phẩm đang theo dõi")
+
+    if req.blocked:
+        note = "Sàn yêu cầu đăng nhập hoặc xác minh — đã tạm bỏ qua lượt này."
+        upsert_monitored_product(
+            shop.id,
+            product_key=product_key,
+            product_title=title,
+            source_url=clean_url,
+            seen_hashes=existing_hashes,
+            last_new_count=0,
+            alert_increment=0,
+            last_status="blocked",
+            last_note=note,
+        )
+        return MonitorCheckResponse(
+            status="blocked",
+            product_key=product_key,
+            total_received=0,
+            new_reviews_count=0,
+            new_low_star_count=0,
+            new_urgent_count=0,
+            alert_sent=False,
+            detail=note,
+        )
+
+    # Deduplicate incoming reviews within this batch
+    incoming_pairs: list[tuple[Any, str]] = []
+    batch_seen: set[str] = set()
+    for rev in req.reviews:
+        if not rev.comment and not rev.review_id:
+            continue
+        h = compute_monitor_review_hash(rev)
+        if h in batch_seen:
+            continue
+        batch_seen.add(h)
+        incoming_pairs.append((rev, h))
+
+    # First time pinning or explicit baseline sync: store seen hashes without alerting old reviews
+    if existing is None or req.baseline_only:
+        merged_hashes = list(existing_hashes)
+        for _, h in incoming_pairs:
+            if h not in existing_set:
+                merged_hashes.append(h)
+                existing_set.add(h)
+        note = f"Đã lưu mốc ban đầu ({len(merged_hashes)} đánh giá). Lần quét sau sẽ chỉ báo review mới."
+        upsert_monitored_product(
+            shop.id,
+            product_key=product_key,
+            product_title=title,
+            source_url=clean_url,
+            seen_hashes=merged_hashes,
+            last_new_count=0,
+            alert_increment=0,
+            last_status="baseline_saved",
+            last_note=note,
+        )
+        return MonitorCheckResponse(
+            status="baseline_saved",
+            product_key=product_key,
+            total_received=len(incoming_pairs),
+            new_reviews_count=0,
+            new_low_star_count=0,
+            new_urgent_count=0,
+            alert_sent=False,
+            detail=note,
+        )
+
+    new_items = [rev for rev, h in incoming_pairs if h not in existing_set]
+    merged_hashes = list(existing_hashes)
+    for _, h in incoming_pairs:
+        if h not in existing_set:
+            merged_hashes.append(h)
+            existing_set.add(h)
+
+    if not new_items:
+        note = "Không có đánh giá mới phát sinh."
+        upsert_monitored_product(
+            shop.id,
+            product_key=product_key,
+            product_title=title,
+            source_url=clean_url,
+            seen_hashes=merged_hashes,
+            last_new_count=0,
+            alert_increment=0,
+            last_status="ok_no_new",
+            last_note=note,
+        )
+        return MonitorCheckResponse(
+            status="ok_no_new",
+            product_key=product_key,
+            total_received=len(incoming_pairs),
+            new_reviews_count=0,
+            new_low_star_count=0,
+            new_urgent_count=0,
+            alert_sent=False,
+            detail=note,
+        )
+
+    cfg = get_alert_settings_raw(shop.id)
+    new_low_star = [r for r in new_items if r.rating is not None and r.rating <= 2]
+    urgent_matches = find_urgent_matches_in_monitor_reviews(
+        new_items, cfg.get("urgent_keywords", DEFAULT_URGENT_KEYWORDS)
+    )
+
+    if not new_low_star and not urgent_matches:
+        note = f"Có {len(new_items)} đánh giá mới, chưa có 1–2 sao hoặc từ khóa cháy nhà."
+        upsert_monitored_product(
+            shop.id,
+            product_key=product_key,
+            product_title=title,
+            source_url=clean_url,
+            seen_hashes=merged_hashes,
+            last_new_count=len(new_items),
+            alert_increment=0,
+            last_status="ok_no_risk",
+            last_note=note,
+        )
+        return MonitorCheckResponse(
+            status="ok_no_risk",
+            product_key=product_key,
+            total_received=len(incoming_pairs),
+            new_reviews_count=len(new_items),
+            new_low_star_count=0,
+            new_urgent_count=0,
+            alert_sent=False,
+            detail=note,
+        )
+
+    channel = cfg.get("channel", "telegram")
+    is_configured = (
+        bool(str(cfg.get("telegram_bot_token", "")).strip())
+        and bool(str(cfg.get("telegram_chat_id", "")).strip())
+    ) if channel == "telegram" else bool(str(cfg.get("webhook_url", "")).strip())
+
+    digest = format_monitor_alert_digest(
+        product_title=title,
+        source_url=clean_url,
+        new_low_star=new_low_star,
+        urgent_matches=urgent_matches,
+        total_new=len(new_items),
+    )
+
+    if not is_configured:
+        note = (
+            f"Phát hiện {len(new_low_star)} đánh giá 1–2 sao mới và {len(urgent_matches)} từ khóa khẩn, "
+            "nhưng shop chưa cấu hình Telegram Bot / Webhook."
+        )
+        upsert_monitored_product(
+            shop.id,
+            product_key=product_key,
+            product_title=title,
+            source_url=clean_url,
+            seen_hashes=merged_hashes,
+            last_new_count=len(new_items),
+            alert_increment=0,
+            last_status="alert_skipped_unconfigured",
+            last_note=note,
+        )
+        return MonitorCheckResponse(
+            status="alert_skipped_unconfigured",
+            product_key=product_key,
+            total_received=len(incoming_pairs),
+            new_reviews_count=len(new_items),
+            new_low_star_count=len(new_low_star),
+            new_urgent_count=len(urgent_matches),
+            alert_sent=False,
+            detail=note,
+        )
+
+    delivery_status, delivery_detail, _ = send_monitor_alert(shop.id, title, digest, cfg)
+    alert_sent = delivery_status == "sent"
+    status_code: Literal["alerted", "alert_failed"] = "alerted" if alert_sent else "alert_failed"
+    note = (
+        f"Đã bắn cảnh báo ({len(new_low_star)} review 1–2 sao, {len(urgent_matches)} từ khóa khẩn)."
+        if alert_sent
+        else f"Phát hiện review mới nhưng gửi cảnh báo thất bại: {delivery_detail}"
+    )
+    upsert_monitored_product(
+        shop.id,
+        product_key=product_key,
+        product_title=title,
+        source_url=clean_url,
+        seen_hashes=merged_hashes,
+        last_new_count=len(new_items),
+        alert_increment=1 if alert_sent else 0,
+        last_status=status_code,
+        last_note=note,
+    )
+    return MonitorCheckResponse(
+        status=status_code,
+        product_key=product_key,
+        total_received=len(incoming_pairs),
+        new_reviews_count=len(new_items),
+        new_low_star_count=len(new_low_star),
+        new_urgent_count=len(urgent_matches),
+        alert_sent=alert_sent,
+        detail=note,
+    )
+
+
+@app.delete("/api/alerts/watchlist", response_model=AlertConfigResponse)
+def remove_monitored_product(product_key: str, shop: CurrentShop) -> AlertConfigResponse:
+    clean_key = (product_key or "").strip()[:256]
+    if clean_key:
+        delete_monitored_product(shop.id, clean_key)
     return _build_alert_config_response(shop.id)
 
 
@@ -691,18 +1057,23 @@ def test_alert(req: AlertTestRequest, shop: CurrentShop) -> dict[str, Any]:
             trends=agg["trends"],
         )
 
-    cfg = get_alert_settings_raw(shop.id)
-    preview_message = format_alert_digest(target)
+    cfg = get_alert_settings_raw(user_id=shop.id)
+    urgent_matches = find_urgent_keyword_matches(
+        target, cfg.get("urgent_keywords", DEFAULT_URGENT_KEYWORDS)
+    )
+    preview_message = format_alert_digest(target, urgent_matches=urgent_matches)
     status, detail, log_item = send_or_simulate_alert(
         shop.id,
         target,
         cfg,
         req.dry_run,
+        urgent_matches=urgent_matches,
     )
     return {
         "status": status,
         "detail": detail,
         "preview_message": preview_message,
+        "urgent_matches_count": len(urgent_matches),
         "log": log_item.model_dump(),
     }
 
@@ -909,10 +1280,10 @@ def change_my_password(
     new_pw = inp.new_password.get_secret_value()
     if not verify_password_constant_time(stored_hash, current_pw):
         raise HTTPException(401, "Mật khẩu hiện tại không đúng.")
-    _validate_password_policy(new_pw)
+    _validate_password_policy(new_pw, email=shop.email)
     if hmac.compare_digest(current_pw.encode("utf-8"), new_pw.encode("utf-8")):
         raise HTTPException(400, "Mật khẩu mới cần khác mật khẩu hiện tại.")
-    new_hash = hash_password_checked(new_pw)
+    new_hash = hash_password_checked(new_pw, email=shop.email)
     updated = change_user_password(shop.id, stored_hash, new_hash)
     if not updated:
         raise HTTPException(409, "Thông tin đăng nhập vừa thay đổi. Vui lòng đăng nhập lại.")
@@ -1054,7 +1425,7 @@ def get_admin_users(
 @app.post("/api/admin/users", response_model=AdminUserItem, status_code=201)
 def post_admin_create_user(inp: AdminCreateUserInput, admin: CurrentAdmin) -> dict[str, Any]:
     clean_email = validate_and_normalize_email(inp.email)
-    pw_hash = hash_password_checked(inp.password)
+    pw_hash = hash_password_checked(inp.password, email=clean_email)
     return admin_create_user(
         admin.id,
         clean_email,

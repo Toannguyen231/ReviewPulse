@@ -9,13 +9,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, GitCompareArrows, Target, UploadCloud } from 'lucide-react';
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, GitCompareArrows, Layers, Target, UploadCloud } from 'lucide-react';
 import type { AnalysisResult } from '../types';
 import {
   computeHealthScore,
   detectPlatform,
   type SavedReportItem,
 } from '../utils/analytics';
+import { MarketResearchPanel } from './MarketResearchPanel';
 
 interface CompetitorCompareViewProps {
   currentResult: AnalysisResult | null;
@@ -46,6 +47,7 @@ export function CompetitorCompareView({
     return list;
   }, [currentResult, history]);
 
+  const [compareMode, setCompareMode] = useState<'market' | 'head2head'>('market');
   const [leftId, setLeftId] = useState<string>(() => currentResult?.session_id || options[0]?.id || '');
   const [rightId, setRightId] = useState<string>(() => options.find(o => o.id !== leftId)?.id ?? '');
 
@@ -130,6 +132,45 @@ export function CompetitorCompareView({
 
   return (
     <div className="space-y-5">
+      {/* Mode Switcher: Multi-Competitor Market Gap vs Head-to-Head A vs B */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-xs">
+        <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-100 p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setCompareMode('market')}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors ${
+              compareMode === 'market'
+                ? 'bg-white text-[var(--color-primary)] shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Soi gộp 3–5 đối thủ (Tử huyệt &amp; Kịch bản Ads)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompareMode('head2head')}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors ${
+              compareMode === 'head2head'
+                ? 'bg-white text-[var(--color-primary)] shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Đối đầu trực tiếp A vs B</span>
+          </button>
+        </div>
+        <p className="text-xs text-slate-500">
+          {compareMode === 'market'
+            ? 'Gộp nhiều đối thủ cùng ngách để tìm lỗ hổng thị trường, góc ảnh bìa Shopee & hook TikTok.'
+            : 'Đặt sản phẩm của bạn cạnh 1 đối thủ cụ thể để so điểm sức khỏe và từng nhóm lỗi.'}
+        </p>
+      </div>
+
+      {compareMode === 'market' ? (
+        <MarketResearchPanel options={options} onGoIngest={onGoIngest} />
+      ) : (
+      <>
       {/* Selector bar */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -355,6 +396,8 @@ export function CompetitorCompareView({
           )}
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 }

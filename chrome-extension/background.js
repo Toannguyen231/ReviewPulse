@@ -1,48 +1,357 @@
 importScripts('settings.js');
 importScripts('page_guard.js');
 
+const WATCHLIST_ALARM_NAME = 'rp-watchlist-check';
+const WATCHLIST_STARTUP_ALARM = 'rp-watchlist-startup';
+const MAX_WATCHLIST_ITEMS = 5;
+const DEFAULT_WATCHLIST = {
+  enabled: true,
+  intervalMinutes: 240,
+  lastRunAt: 0,
+  items: [],
+};
+
+let watchlistRunning = false;
+
 function enforceTrustedLocalStorage() {
   chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })?.catch?.(() => {});
 }
 enforceTrustedLocalStorage();
-chrome.runtime.onStartup?.addListener?.(enforceTrustedLocalStorage);
-chrome.runtime.onInstalled?.addListener?.(enforceTrustedLocalStorage);
+chrome.runtime.onStartup?.addListener?.(() => {
+  enforceTrustedLocalStorage();
+  void syncWatchlistAlarmFromStorage();
+  chrome.alarms?.create?.(WATCHLIST_STARTUP_ALARM, { delayInMinutes: 2 });
+});
+chrome.runtime.onInstalled?.addListener?.(() => {
+  enforceTrustedLocalStorage();
+  void syncWatchlistAlarmFromStorage();
+});
+
+async function getWatchlistKey(st) {
+  if (!st.userId || !st.backendUrl) return null;
+  return 'watchlist:' + JSON.stringify([st.backendUrl, st.userId]);
+}
+
+async function readWatchlist(st) {
+  const key = await getWatchlistKey(st);
+  if (!key) return { ...DEFAULT_WATCHLIST, items: [] };
+  const stored = (await chrome.storage.local.get(key))[key];
+  if (!stored || typeof stored !== 'object') return { ...DEFAULT_WATCHLIST, items: [] };
+  return {
+    enabled: stored.enabled !== false,
+    intervalMinutes: [120, 240, 360, 720].includes(Number(stored.intervalMinutes))
+      ? Number(stored.intervalMinutes)
+      : 240,
+    lastRunAt: Number(stored.lastRunAt) || 0,
+    items: Array.isArray(stored.items) ? stored.items.slice(0, MAX_WATCHLIST_ITEMS) : [],
+  };
+}
+
+async function saveWatchlist(st, wl) {
+  const key = await getWatchlistKey(st);
+  if (!key) return wl;
+  const clean = {
+    enabled: wl.enabled !== false,
+    intervalMinutes: [120, 240, 360, 720].includes(Number(wl.intervalMinutes))
+      ? Number(wl.intervalMinutes)
+      : 240,
+    lastRunAt: Number(wl.lastRunAt) || 0,
+    items: Array.isArray(wl.items) ? wl.items.slice(0, MAX_WATCHLIST_ITEMS) : [],
+  };
+  await chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })?.catch?.(() => {});
+  await chrome.storage.local.set({ [key]: clean });
+  await syncWatchlistAlarm(clean);
+  return clean;
+}
+
+async function syncWatchlistAlarm(wl) {
+  if (!chrome.alarms) return;
+  if (!wl || !wl.enabled || !Array.isArray(wl.items) || wl.items.length === 0) {
+    await chrome.alarms.clear(WATCHLIST_ALARM_NAME);
+    return;
+  }
+  const periodInMinutes = Math.max(60, Number(wl.intervalMinutes) || 240);
+  await chrome.alarms.create(WATCHLIST_ALARM_NAME, { periodInMinutes });
+}
+
+async function syncWatchlistAlarmFromStorage() {
+  try {
+    const st = await readStoredState();
+    const wl = await readWatchlist(st);
+    await syncWatchlistAlarm(wl);
+  } catch {
+    // Ignore transient startup storage errors
+  }
+}
+
+function waitForTabComplete(tabId, timeoutMs = 20000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const onUpdated = (id, changeInfo) => {
+      if (id === tabId && changeInfo.status === 'complete') done(true);
+    };
+    const onRemoved = (id) => {
+      if (id === tabId) done(false);
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    const timer = setTimeout(() => done(true), timeoutMs);
+  });
+}
+
+async function scrapeBackgroundProductUrl(url) {
+  let tabId = null;
+  try {
+    const tab = await chrome.tabs.create({ url, active: false });
+    tabId = tab?.id ?? null;
+    if (!tabId) return { blocked: false, reviews: [], error: 'Không tạo được tab nền.' };
+    const loaded = await waitForTabComplete(tabId, 20000);
+    if (!loaded) return { blocked: false, reviews: [], error: 'Tab nền đã đóng trước khi tải xong.' };
+
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['page_guard.js', 'extractor.js'],
+    });
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['monitor_scraper.js'],
+    });
+    return results?.[0]?.result || { blocked: false, reviews: [] };
+  } catch (err) {
+    return { blocked: false, reviews: [], error: (err && err.message) || 'Không đọc được trang sản phẩm.' };
+  } finally {
+    if (tabId !== null) {
+      await chrome.tabs.remove(tabId).catch(() => {});
+    }
+  }
+}
+
+async function submitMonitorCheck(st, payload) {
+  const resp = await fetch(`${st.backendUrl}/api/alerts/monitor-check`, {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${st.token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (resp.status === 401) {
+    throw new Error('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại trong tiện ích.');
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.detail || `Lỗi kiểm tra định kỳ (HTTP ${resp.status}).`);
+  }
+  return data;
+}
+
+async function runWatchlistCycle({ force = false, onlyKey = null } = {}) {
+  if (watchlistRunning) {
+    return { ok: false, error: 'Đang có lượt kiểm tra định kỳ chạy ngầm. Hãy đợi vài giây.' };
+  }
+  watchlistRunning = true;
+  try {
+    const st = await readStoredState();
+    if (!st.token) {
+      return { ok: false, error: 'Chưa đăng nhập tài khoản shop (hãy bật Ghi nhớ 7 ngày để tự quét liên tục).' };
+    }
+    if (!(await chrome.permissions.contains(backendPermission(st.backendUrl)))) {
+      return { ok: false, error: 'Chưa cấp quyền kết nối Backend.' };
+    }
+
+    const wl = await readWatchlist(st);
+    if (!wl.items.length) {
+      return { ok: true, checked: 0, alerted: 0, watchlist: wl, message: 'Chưa ghim sản phẩm nào.' };
+    }
+    if (!force && !wl.enabled) {
+      return { ok: true, checked: 0, alerted: 0, watchlist: wl, message: 'Tự quét định kỳ đang tắt.' };
+    }
+
+    const targets = onlyKey ? wl.items.filter((it) => it.key === onlyKey) : wl.items;
+    let checked = 0;
+    let alerted = 0;
+
+    for (const item of targets) {
+      const origin = (() => {
+        try {
+          return new URL(item.url).origin;
+        } catch {
+          return '';
+        }
+      })();
+      if (!origin || !(await chrome.permissions.contains({ origins: [`${origin}/*`] }))) {
+        item.lastCheckedAt = Date.now();
+        item.lastStatus = 'no_permission';
+        item.lastNote = 'Thiếu quyền truy cập sàn. Hãy ghim lại sản phẩm để cấp quyền.';
+        continue;
+      }
+
+      const scraped = await scrapeBackgroundProductUrl(item.url);
+      if (scraped.error) {
+        item.lastCheckedAt = Date.now();
+        item.lastStatus = 'error';
+        item.lastNote = scraped.error;
+        continue;
+      }
+
+      try {
+        const apiRes = await submitMonitorCheck(st, {
+          product_key: item.key,
+          product_title: scraped.productTitle || item.title,
+          source_url: item.url,
+          reviews: Array.isArray(scraped.reviews) ? scraped.reviews : [],
+          blocked: Boolean(scraped.blocked),
+          baseline_only: false,
+        });
+        checked += 1;
+        item.title = scraped.productTitle || item.title;
+        item.lastCheckedAt = Date.now();
+        item.lastStatus = apiRes.status;
+        item.lastNote = apiRes.detail;
+        item.lastNewCount = apiRes.new_reviews_count || 0;
+        if (apiRes.alert_sent) {
+          alerted += 1;
+          item.alertSentCount = (item.alertSentCount || 0) + 1;
+          chrome.notifications?.create?.(`rp-alert-${Date.now()}`, {
+            type: 'basic',
+            iconUrl: 'icons/icon128.png',
+            title: 'ReviewPulse VN · Phát hiện đánh giá rủi ro mới',
+            message: `${item.title.slice(0, 70)} — ${apiRes.detail}`,
+            priority: 2,
+          });
+        }
+      } catch (err) {
+        item.lastCheckedAt = Date.now();
+        item.lastStatus = 'error';
+        item.lastNote = (err && err.message) || 'Không gửi được kết quả kiểm tra.';
+      }
+
+      // Gentle pause between background tabs
+      if (targets.length > 1) {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+
+    wl.lastRunAt = Date.now();
+    const updated = await saveWatchlist(st, wl);
+    return {
+      ok: true,
+      checked,
+      alerted,
+      watchlist: updated,
+      message:
+        alerted > 0
+          ? `Đã kiểm tra ${checked} sản phẩm · Bắn ${alerted} cảnh báo mới qua Telegram.`
+          : `Đã kiểm tra ${checked} sản phẩm · Chưa có đánh giá rủi ro mới.`,
+    };
+  } finally {
+    watchlistRunning = false;
+  }
+}
+
+chrome.alarms?.onAlarm?.addListener?.((alarm) => {
+  if (!alarm) return;
+  if (alarm.name === WATCHLIST_ALARM_NAME) {
+    void runWatchlistCycle({ force: false });
+  } else if (alarm.name === WATCHLIST_STARTUP_ALARM) {
+    void (async () => {
+      const st = await readStoredState();
+      const wl = await readWatchlist(st);
+      if (!wl.enabled || !wl.items.length) return;
+      const elapsedMs = Date.now() - (wl.lastRunAt || 0);
+      if (elapsedMs >= wl.intervalMinutes * 60 * 1000) {
+        await runWatchlistCycle({ force: false });
+      }
+    })();
+  }
+});
 
 function computeStarSummary(reviews) {
   let low = 0;
   let mid = 0;
   let high = 0;
+  let imageCount = 0;
+  let lowImageCount = 0;
   for (const r of reviews) {
     const rating = Number(r.rating);
-    if (rating >= 1 && rating <= 2) low += 1;
-    else if (rating === 3) mid += 1;
-    else if (rating >= 4 && rating <= 5) high += 1;
+    const imgs = Array.isArray(r.images) ? r.images.length : 0;
+    imageCount += imgs;
+    if (rating >= 1 && rating <= 2) {
+      low += 1;
+      lowImageCount += imgs;
+    } else if (rating === 3) {
+      mid += 1;
+    } else if (rating >= 4 && rating <= 5) {
+      high += 1;
+    }
   }
-  return { total: reviews.length, low, mid, high };
+  return { total: reviews.length, low, mid, high, imageCount, lowImageCount };
+}
+
+function mergeImageLists(a, b) {
+  const out = [];
+  const seen = new Set();
+  for (const list of [a, b]) {
+    if (!Array.isArray(list)) continue;
+    for (const url of list) {
+      if (typeof url !== 'string' || !url || seen.has(url)) continue;
+      seen.add(url);
+      out.push(url);
+      if (out.length >= 4) return out;
+    }
+  }
+  return out;
 }
 
 function mergeReviews(existing, incoming, limit = Infinity) {
   const merged = [...existing];
-  const ids = new Set(existing.map(row => row.review_id).filter(Boolean));
+  const ids = new Map();
+  existing.forEach((row, index) => {
+    if (row.review_id) ids.set(row.review_id, index);
+  });
   const byContent = new Map(existing.map((row, index) => [reviewPulseContentKey(row), index]));
   let added = 0;
   for (const row of incoming || []) {
     const comment = (row.comment || '').trim();
-    if (!comment || (row.review_id && ids.has(row.review_id))) continue;
+    if (!comment) continue;
+    const incomingImgs = mergeImageLists(row.images, null);
+    if (row.review_id && ids.has(row.review_id)) {
+      const idx = ids.get(row.review_id);
+      if (incomingImgs.length > 0) {
+        const combined = mergeImageLists(merged[idx].images, incomingImgs);
+        if (combined.length > (merged[idx].images?.length || 0)) {
+          merged[idx] = { ...merged[idx], images: combined };
+        }
+      }
+      continue;
+    }
     const key = reviewPulseContentKey(row);
     const index = byContent.get(key);
     if (index !== undefined && (!row.review_id || !merged[index].review_id)) {
+      const combined = mergeImageLists(merged[index].images, incomingImgs);
+      const nextImages = combined.length > 0 ? { images: combined } : {};
       if (row.review_id) {
-        // A later rendering may expose the marketplace ID for an existing review.
-        merged[index] = { ...merged[index], review_id: row.review_id };
-        ids.add(row.review_id);
+        // A later rendering may expose the marketplace ID or lazy-loaded photos for an existing review.
+        merged[index] = { ...merged[index], review_id: row.review_id, ...nextImages };
+        ids.set(row.review_id, index);
+      } else if (combined.length > (merged[index].images?.length || 0)) {
+        merged[index] = { ...merged[index], images: combined };
       }
       continue;
     }
     if (merged.length >= limit) break;
-    if (row.review_id) ids.add(row.review_id);
+    if (row.review_id) ids.set(row.review_id, merged.length);
     byContent.set(key, merged.length);
-    merged.push({ ...row, comment });
+    merged.push({ ...row, comment, ...(incomingImgs.length > 0 ? { images: incomingImgs } : {}) });
     added++;
   }
   return { merged, added };
@@ -73,6 +382,7 @@ async function readStoredState() {
   const bufferedReviews = bundle?.bufferedReviews || [];
   return {
     backendUrl, dashboardUrl, scope, draftKey,
+    userId: active ? auth.user.id : '',
     autoOpenDashboard: settings.autoOpenDashboard ?? DEFAULT_SETTINGS.autoOpenDashboard,
     email: active ? auth.user.email : '',
     token: active ? auth.access_token : '',
@@ -122,11 +432,85 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const { backendUrl, dashboardUrl, autoOpenDashboard, email, scope, starSummary, lastResult } = st;
         const resume = st.checkpoint ? { page: st.checkpoint.page, filter: st.checkpoint.filter, mode: st.checkpoint.mode || 'all',
           product: st.checkpoint.product, sourceUrl: st.bufferSourceUrl } : null;
-        sendResponse({ ok: true, backendUrl, dashboardUrl, autoOpenDashboard, email, scope, starSummary, lastResult, resume });
+        const watchlist = await readWatchlist(st);
+        sendResponse({ ok: true, backendUrl, dashboardUrl, autoOpenDashboard, email, scope, starSummary, lastResult, resume, watchlist, watchlistRunning });
         return;
       }
       if (!st.token || msg.scope !== st.scope) {
         throw new Error('Hãy đăng nhập và mở lại thanh gom từ tiện ích của shop.');
+      }
+      if (!sender.tab && msg.type === 'RP_WATCHLIST_PIN') {
+        const rawUrl = String(msg.sourceUrl || '').trim();
+        const prodKey = reviewPulseProductKey(rawUrl);
+        if (!prodKey) throw new Error('Chỉ hỗ trợ ghim trang chi tiết sản phẩm Shopee, TikTok Shop, Lazada hoặc Tiki.');
+        const wl = await readWatchlist(st);
+        const existingIdx = wl.items.findIndex((it) => it.key === prodKey);
+        if (existingIdx === -1 && wl.items.length >= MAX_WATCHLIST_ITEMS) {
+          throw new Error(`Tối đa theo dõi cùng lúc ${MAX_WATCHLIST_ITEMS} sản phẩm. Hãy gỡ bớt 1 sản phẩm trước.`);
+        }
+        const parsedUrl = new URL(rawUrl);
+        const cleanUrl = parsedUrl.origin + parsedUrl.pathname;
+        const title = String(msg.productTitle || 'Sản phẩm đang theo dõi').trim().slice(0, 240);
+        let statusNote = 'Đã ghim theo dõi định kỳ.';
+        let statusCode = 'baseline_saved';
+        if (await chrome.permissions.contains(backendPermission(st.backendUrl))) {
+          const baseline = await submitMonitorCheck(st, {
+            product_key: prodKey,
+            product_title: title,
+            source_url: cleanUrl,
+            reviews: Array.isArray(msg.reviews) ? msg.reviews.slice(0, 200) : [],
+            blocked: false,
+            baseline_only: true,
+          });
+          statusCode = baseline.status;
+          statusNote = baseline.detail;
+        }
+        const nextItem = {
+          key: prodKey,
+          title,
+          url: cleanUrl,
+          host: parsedUrl.hostname.replace(/^www\./, ''),
+          addedAt: existingIdx >= 0 ? wl.items[existingIdx].addedAt : Date.now(),
+          lastCheckedAt: Date.now(),
+          lastStatus: statusCode,
+          lastNote: statusNote,
+          lastNewCount: 0,
+          alertSentCount: existingIdx >= 0 ? (wl.items[existingIdx].alertSentCount || 0) : 0,
+        };
+        if (existingIdx >= 0) wl.items[existingIdx] = nextItem;
+        else wl.items.unshift(nextItem);
+        wl.enabled = true;
+        const saved = await saveWatchlist(st, wl);
+        sendResponse({ ok: true, watchlist: saved, message: statusNote });
+        return;
+      }
+      if (!sender.tab && msg.type === 'RP_WATCHLIST_UNPIN') {
+        const keyToRemove = String(msg.productKey || '').trim();
+        const wl = await readWatchlist(st);
+        wl.items = wl.items.filter((it) => it.key !== keyToRemove);
+        const saved = await saveWatchlist(st, wl);
+        if (keyToRemove && (await chrome.permissions.contains(backendPermission(st.backendUrl)))) {
+          await fetch(`${st.backendUrl}/api/alerts/watchlist?product_key=${encodeURIComponent(keyToRemove)}`, {
+            method: 'DELETE',
+            redirect: 'error',
+            headers: { Authorization: `Bearer ${st.token}` },
+          }).catch(() => {});
+        }
+        sendResponse({ ok: true, watchlist: saved });
+        return;
+      }
+      if (!sender.tab && msg.type === 'RP_WATCHLIST_CONFIG') {
+        const wl = await readWatchlist(st);
+        if (typeof msg.enabled === 'boolean') wl.enabled = msg.enabled;
+        if (msg.intervalMinutes !== undefined) wl.intervalMinutes = Number(msg.intervalMinutes);
+        const saved = await saveWatchlist(st, wl);
+        sendResponse({ ok: true, watchlist: saved });
+        return;
+      }
+      if (!sender.tab && msg.type === 'RP_WATCHLIST_RUN_NOW') {
+        const res = await runWatchlistCycle({ force: true, onlyKey: msg.productKey || null });
+        sendResponse(res);
+        return;
       }
       const checkpoint = st.checkpoint;
       const product = reviewPulseProductKey(msg.sourceUrl || sender.url);
@@ -219,7 +603,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({
           ok: true,
           total: 0,
-          starSummary: { total: 0, low: 0, mid: 0, high: 0 },
+          starSummary: { total: 0, low: 0, mid: 0, high: 0, imageCount: 0, lowImageCount: 0 },
         });
         return;
       }
@@ -297,7 +681,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           result: sender.tab ? { kpis: { total_reviews: result.kpis.total_reviews,
             spam_filtered_count: result.kpis.spam_filtered_count } } : lastResult,
           sessionUrl: sender.tab ? undefined : sessionUrl,
-          starSummary: { total: 0, low: 0, mid: 0, high: 0 },
+          starSummary: { total: 0, low: 0, mid: 0, high: 0, imageCount: 0, lowImageCount: 0 },
         });
         return;
       }

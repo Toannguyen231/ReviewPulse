@@ -21,7 +21,7 @@
           </div>
           <div>
             <h1 class="brand-title">ReviewPulse VN</h1>
-            <p class="brand-sub">v2.2 · Thu thập đánh giá sản phẩm</p>
+            <p class="brand-sub">v2.4 · Quét &amp; Theo dõi định kỳ</p>
           </div>
         </div>
         <button type="button" id="toggle-settings" class="icon-btn" title="Cấu hình Backend và Frontend" aria-label="Cấu hình" aria-controls="settings-panel" aria-expanded="false">
@@ -143,6 +143,51 @@
           <input type="checkbox" id="auto-open-dashboard" checked />
           <span>Tự mở báo cáo đầy đủ sau khi phân tích xong</span>
         </label>
+
+        <!-- Scheduled Watchlist Monitor Card -->
+        <section class="card watchlist-card" aria-label="Theo dõi định kỳ đánh giá mới">
+          <div class="watchlist-head">
+            <div class="watchlist-title-wrap">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+              </svg>
+              <span class="watchlist-title">Theo dõi định kỳ &amp; Báo Telegram</span>
+              <span id="watchlist-count" class="badge">0/5</span>
+            </div>
+            <label class="wl-toggle" title="Bật/tắt tự kiểm tra định kỳ">
+              <input type="checkbox" id="watchlist-enabled" checked />
+              <span>Bật</span>
+            </label>
+          </div>
+
+          <div class="watchlist-controls">
+            <label class="wl-interval-label" for="watchlist-interval">Tự quét mỗi:</label>
+            <select id="watchlist-interval" class="select-input wl-select" aria-label="Chu kỳ tự quét định kỳ">
+              <option value="120">2 giờ</option>
+              <option value="240" selected>4 giờ (Khuyên dùng)</option>
+              <option value="360">6 giờ</option>
+              <option value="720">12 giờ</option>
+            </select>
+            <button type="button" id="btn-watchlist-run" class="btn btn-secondary btn-xs hidden" title="Kiểm tra tất cả sản phẩm đã ghim ngay">
+              Quét ngay
+            </button>
+          </div>
+
+          <button type="button" id="btn-watchlist-pin" class="btn btn-primary btn-full btn-sm">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 17v5" />
+              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+            </svg>
+            <span id="watchlist-pin-label">Ghim sản phẩm này để theo dõi định kỳ</span>
+          </button>
+
+          <ul id="watchlist-list" class="watchlist-list"></ul>
+
+          <p class="watchlist-hint">
+            Chạy ngầm khi Chrome đang mở (tắt máy sẽ tạm nghỉ) · Chỉ bắn Telegram khi có <strong>1–2 sao mới</strong> hoặc trúng <strong>từ khóa cháy nhà</strong> · Không tốn lượt AI.
+          </p>
+        </section>
       </section>
 
       <div id="feedback-box" class="feedback hidden" role="status"></div>

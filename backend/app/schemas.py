@@ -120,6 +120,7 @@ class EnrichedReview(BaseModel):
     categories: list[str]
     key_quote: str
     summary_point: str = ""
+    images: list[str] = Field(default_factory=list)
 
 
 class FilteredSpamItem(BaseModel):
@@ -136,6 +137,7 @@ class ExtensionReviewItem(BaseModel):
     author: str = ""
     variant: str = ""
     comment: str
+    images: list[str] = Field(default_factory=list, max_length=6)
 
 
 MAX_EXTENSION_ROWS = 10_000
@@ -182,6 +184,7 @@ class AnalysisResult(CollectionDetails):
     session_id: str = ""
     product_title: str = ""
     source_url: str = ""
+    sku_tag: Literal["", "own_shop", "competitor", "research"] = ""
     mode: Literal["gemini_live", "demo_mock"]
     mode_note: str
     model_name: str
@@ -250,9 +253,25 @@ class ListingRewriteResponse(BaseModel):
 
 # --- Multimodal Vision Defect Analysis ---
 
+ResponsibilityOwner = Literal[
+    "Chất lượng hàng / QC",
+    "Đóng gói & Soạn đơn",
+    "Vận chuyển & Chống sốc",
+    "Ảnh không hợp lệ / Spam",
+    "Cần kiểm tra thêm",
+]
 
-class VisionDefectFinding(BaseModel):
-    image_name: str = Field(description="Tên file ảnh được phân tích")
+RESPONSIBILITY_OWNERS: tuple[str, ...] = (
+    "Chất lượng hàng / QC",
+    "Đóng gói & Soạn đơn",
+    "Vận chuyển & Chống sốc",
+    "Ảnh không hợp lệ / Spam",
+    "Cần kiểm tra thêm",
+)
+
+
+class VisionDefectLLMItem(BaseModel):
+    image_name: str = Field(description="Mã ảnh được phân tích (ví dụ: anh_1.jpg)")
     detected_category: str = Field(
         description=(
             "Nhóm lỗi thuộc đúng các nhãn chuẩn: Chất lượng sản phẩm, Kích cỡ / Form dáng, "
@@ -263,21 +282,70 @@ class VisionDefectFinding(BaseModel):
     severity: Literal["Nghiêm trọng", "Trung bình", "Nhẹ / Bình thường"] = Field(
         description="Mức độ nghiêm trọng của lỗi nhìn thấy"
     )
+    responsibility: ResponsibilityOwner = Field(
+        description=(
+            "Khâu ưu tiên rà soát trước dựa trên dấu hiệu nhìn thấy (không quy kết tuyệt đối): "
+            "'Chất lượng hàng / QC' (dấu hiệu lỗi vật liệu/đường may/ố bẩn cần rà nguồn hàng & khâu kiểm hàng trước khi gói), "
+            "'Đóng gói & Soạn đơn' (dấu hiệu bọc sơ sài/thiếu chống sốc/sai phân loại cần rà quy trình kho), "
+            "'Vận chuyển & Chống sốc' (dấu hiệu móp nát/va đập mạnh/rò rỉ cần đối chiếu video đóng gói để xem do bọc mỏng hay ĐVVC), "
+            "'Ảnh không hợp lệ / Spam' (ảnh trần nhà/sàn nhà/màn hình đen/meme/sai sản phẩm không chứng minh được lỗi), "
+            "hoặc 'Cần kiểm tra thêm' (ảnh quá mờ/tối chưa đủ căn cứ)."
+        )
+    )
+    is_relevant_evidence: bool = Field(
+        description="True nếu ảnh thật sự chụp sản phẩm hoặc bao bì liên quan đơn hàng; False nếu ảnh rác/không liên quan/spam nhận xu/màn hình đen."
+    )
     visual_evidence: str = Field(
-        description="Mô tả chi tiết, khách quan từng dấu hiệu trực quan quan sát được trên ảnh (2-4 câu, chỉ nêu điều nhìn thấy rõ)"
+        description="Mô tả ngắn gọn, sắc nét 2-3 câu về đúng chi tiết trực quan nhìn thấy rõ trên ảnh (không suy diễn điều không thấy)"
     )
     suggested_fix: str = Field(
-        description="Đề xuất xử lý cụ thể, nhiều bước cho kho, quy trình QC, bao bì hoặc kịch bản phản hồi CSKH (2-4 câu)"
+        description="Hành động khắc phục cụ thể 2-3 câu nhắm đúng khâu chịu trách nhiệm (QC xưởng / quy cách đóng gói / làm việc với ĐVVC / quy trình đối soát)"
+    )
+    public_reply: str = Field(
+        description=(
+            "Mẫu phản hồi công khai (2-4 câu) để chủ shop copy dán ngay dưới đánh giá 1-2 sao trên Shopee/TikTok Shop: "
+            "lịch sự, chuyên nghiệp, đúng lỗi trong ảnh nhằm giữ niềm tin với khách mới đọc đánh giá. "
+            "Nếu ảnh không hợp lệ/không khớp sản phẩm thì khéo léo ghi nhận và mời khách nhắn mã đơn để đối soát. "
+            "Tuyệt đối KHÔNG tự bịa mức bồi thường, giảm giá, voucher hay số ngày đổi trả cụ thể."
+        )
+    )
+    internal_zalo_note: str = Field(
+        description=(
+            "Tin nhắn nội bộ cực ngắn gọn (2-3 dòng, có tag [QC / HÀNG] / [KHO ĐÓNG GÓI] / [VẬN CHUYỂN] / [CSKH - ĐỐI SOÁT]) "
+            "để chủ shop copy dán thẳng vào nhóm Zalo vận hành để kiểm tra đúng khâu liên quan."
+        )
+    )
+    dispute_hint: str = Field(
+        description=(
+            "Gợi ý cơ sở đối soát/khiếu nại sàn hoặc đơn vị vận chuyển nếu ảnh không hợp lệ/spam hoặc lỗi va đập vận chuyển "
+            "(để chuỗi rỗng '' nếu là lỗi nội bộ từ xưởng/kho của shop)."
+        )
     )
     confidence_note: str = Field(
-        description="Ghi chú về độ nét/góc chụp của ảnh, phần đã xác minh được và phần cần kiểm tra thêm trên thực tế"
+        description="Ghi chú ngắn 1 câu về độ nét/góc chụp của ảnh và phần cần kiểm tra thêm trên thực tế"
     )
+
+
+class VisionDefectFinding(VisionDefectLLMItem):
+    source_url: str = ""
+    review_comment: str = ""
+    rating: int | None = None
+    variant: str = ""
+
+
+class VisionBatchLLMOutput(BaseModel):
+    overall_verdict: str = Field(
+        description="Kết luận điều hành ngắn gọn, sắc bén (3-4 câu): nhóm lỗi nổi bật, trách nhiệm chính thuộc khâu nào và việc cần làm ngay trong hôm nay"
+    )
+    batch_zalo_summary: str = Field(
+        description="Bản tin tổng hợp 3-5 dòng để chủ shop copy gửi 1 lần vào nhóm Zalo vận hành (tóm tắt bộ ảnh, phân bổ trách nhiệm và đầu việc ưu tiên)"
+    )
+    findings: list[VisionDefectLLMItem]
 
 
 class VisionBatchOutput(BaseModel):
-    overall_verdict: str = Field(
-        description="Kết luận tổng quan chi tiết (3-5 câu) về tình trạng lỗi qua bộ ảnh, nhóm rủi ro chính và ưu tiên kiểm tra ngay"
-    )
+    overall_verdict: str
+    batch_zalo_summary: str = ""
     findings: list[VisionDefectFinding]
 
 
@@ -286,11 +354,158 @@ class VisionAnalyzeResponse(BaseModel):
     mode_note: str = ""
     model_name: str
     overall_verdict: str
+    batch_zalo_summary: str = ""
     defect_counts: dict[str, int]
+    responsibility_counts: dict[str, int] = Field(default_factory=dict)
+    irrelevant_count: int = 0
     findings: list[VisionDefectFinding]
 
 
+class VisionUrlItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    url: str = Field(min_length=10, max_length=512)
+    comment: str = Field(default="", max_length=1500)
+    rating: int | None = Field(default=None, ge=1, le=5)
+    variant: str = Field(default="", max_length=150)
+
+
+class VisionAnalyzeUrlsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    product_title: str = Field(default="", max_length=500)
+    items: list[VisionUrlItem] = Field(min_length=1, max_length=6)
+
+
+# --- Multi-Competitor Market Gap & Sales Playbook ---
+
+
+class MarketAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    session_ids: list[str] = Field(min_length=2, max_length=5)
+    niche_name: str = Field(default="", max_length=200)
+    target_channel: Literal["Shopee", "TikTok Shop", "Cả hai sàn"] = "Cả hai sàn"
+
+
+class MarketCompetitorSummary(BaseModel):
+    session_id: str
+    product_title: str
+    source_url: str = ""
+    total_reviews: int
+    valid_reviews: int
+    negative_pct: float
+    health_score: int
+    top_pain_point: str
+    top_pain_point_pct: float
+
+
+class MarketCategoryCell(BaseModel):
+    session_id: str
+    product_title: str
+    count: int
+    percentage: float
+
+
+class MarketPainRow(BaseModel):
+    category: str
+    affected_competitors: int
+    total_competitors: int
+    total_mentions: int
+    market_pct: float
+    max_competitor_pct: float
+    quotes: list[str]
+    per_competitor: list[MarketCategoryCell]
+
+
+class MarketPraiseRow(BaseModel):
+    category: str
+    affected_competitors: int
+    total_competitors: int
+    total_mentions: int
+    market_pct: float
+    quotes: list[str]
+
+
+class MarketCoverAngle(BaseModel):
+    headline: str = Field(
+        description="Tiêu đề ngắn gọn (5-10 từ) đặt nổi bật trên ảnh bìa hoặc ảnh phụ Shopee để đánh thẳng vào nỗi đau phổ biến của đối thủ"
+    )
+    attacked_pain: str = Field(
+        description="Nhóm lỗi ngành hàng mà góc ảnh bìa này giải quyết"
+    )
+    visual_proof_idea: str = Field(
+        description="Ý tưởng chụp/dựng ảnh chứng minh thực tế đặt cạnh tiêu đề (1-2 câu cụ thể, dễ làm)"
+    )
+
+
+class MarketVideoHook(BaseModel):
+    angle_tag: str = Field(
+        description="Nhãn góc quay ngắn gọn (ví dụ: Đánh thẳng nỗi đau / Test thật cận cảnh / So sánh chi tiết)"
+    )
+    hook_3s: str = Field(
+        description="Câu mở đầu 3 giây đầu tiên cho video TikTok Shop / Reels / Ads đánh trúng điều khách đang sợ khi mua ở shop khác"
+    )
+    body_outline: str = Field(
+        description="Kịch bản triển khai ngắn 2-3 câu: cảnh quay chứng minh sản phẩm của mình giải quyết đúng lỗi đối thủ và lý do khách nên chọn"
+    )
+    target_pain: str = Field(
+        description="Nhóm lỗi ngành hàng làm chất liệu cho hook này"
+    )
+
+
+class MarketPlaybookLLMOutput(BaseModel):
+    market_summary: str = Field(
+        description="Phân tích điều hành 3-4 câu về bức tranh chung của nhóm đối thủ: đâu là lỗi hệ thống cả thị trường đang vướng và cơ hội lớn nhất để vượt lên"
+    )
+    product_sourcing_checklist: list[str] = Field(
+        description="4-6 tiêu chí cụ thể cần kiểm tra khi nhập hàng, chọn xưởng hoặc đóng gói để không dính các lỗi hệ thống của đối thủ (mỗi ý 1-2 câu)"
+    )
+    shopee_cover_angles: list[MarketCoverAngle] = Field(
+        description="3-4 góc thiết kế ảnh bìa / ảnh thông số Shopee đánh thẳng vào tử huyệt đối thủ và nhấn mạnh lý do khách chốt đơn"
+    )
+    tiktok_video_hooks: list[MarketVideoHook] = Field(
+        description="3-4 hook 3 giây mở đầu video TikTok Shop / Reels / chạy Ads kèm sườn quay ngắn dựa trên nỗi đau thật của khách"
+    )
+    positioning_tip: str = Field(
+        description="2-3 câu gợi ý định vị thông điệp bán hàng khác biệt so với nhóm đối thủ này (KHÔNG tự bịa giá bán hay % giảm giá)"
+    )
+
+
+class MarketAnalyzeResponse(BaseModel):
+    mode: Literal["gemini_live", "demo_mock"]
+    mode_note: str = ""
+    model_name: str
+    niche_name: str
+    target_channel: Literal["Shopee", "TikTok Shop", "Cả hai sàn"]
+    competitor_count: int
+    total_reviews: int
+    total_valid_reviews: int
+    total_spam_filtered: int
+    avg_negative_pct: float
+    competitors: list[MarketCompetitorSummary]
+    market_pains: list[MarketPainRow]
+    market_praises: list[MarketPraiseRow]
+    playbook: MarketPlaybookLLMOutput
+
+
 # --- Shop alert settings and logs ---
+
+DEFAULT_URGENT_KEYWORDS: list[str] = [
+    "hàng giả",
+    "vỡ",
+    "rách",
+    "thiếu hàng",
+    "khác ảnh",
+]
+
+SkuTag = Literal["", "own_shop", "competitor", "research"]
+
+
+class SessionTagInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sku_tag: SkuTag
 
 
 class AlertConfigInput(BaseModel):
@@ -301,6 +516,10 @@ class AlertConfigInput(BaseModel):
     webhook_url: str = Field(default="", max_length=512)
     negative_pct_threshold: float = Field(default=25.0, ge=0.0, le=100.0)
     min_negative_reviews: int = Field(default=3, ge=1, le=500)
+    urgent_keywords: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_URGENT_KEYWORDS),
+        max_length=25,
+    )
 
 
 class AlertLogItem(BaseModel):
@@ -313,6 +532,59 @@ class AlertLogItem(BaseModel):
     summary_text: str
 
 
+class MonitoredProductItem(BaseModel):
+    product_key: str
+    product_title: str
+    source_url: str = ""
+    seen_count: int = 0
+    last_checked_at: str = ""
+    last_new_count: int = 0
+    last_alert_count: int = 0
+    last_status: str = ""
+    last_note: str = ""
+
+
+class MonitorReviewItem(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    review_id: str = Field(default="", max_length=120)
+    rating: int | None = Field(default=None, ge=1, le=5)
+    comment: str = Field(default="", max_length=3000)
+    author: str = Field(default="", max_length=120)
+    created_at: str = Field(default="", max_length=64)
+    variant: str = Field(default="", max_length=200)
+
+
+class MonitorCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    product_key: str = Field(min_length=3, max_length=256)
+    product_title: str = Field(default="", max_length=500)
+    source_url: str = Field(default="", max_length=1000)
+    reviews: list[MonitorReviewItem] = Field(default_factory=list, max_length=300)
+    blocked: bool = False
+    baseline_only: bool = False
+
+
+class MonitorCheckResponse(BaseModel):
+    status: Literal[
+        "baseline_saved",
+        "ok_no_new",
+        "ok_no_risk",
+        "alerted",
+        "alert_skipped_unconfigured",
+        "alert_failed",
+        "blocked",
+    ]
+    product_key: str
+    total_received: int
+    new_reviews_count: int
+    new_low_star_count: int
+    new_urgent_count: int
+    alert_sent: bool
+    detail: str
+
+
 class AlertConfigResponse(BaseModel):
     enabled: bool
     channel: Literal["telegram", "webhook"]
@@ -322,7 +594,9 @@ class AlertConfigResponse(BaseModel):
     webhook_url: str
     negative_pct_threshold: float
     min_negative_reviews: int
+    urgent_keywords: list[str] = Field(default_factory=lambda: list(DEFAULT_URGENT_KEYWORDS))
     logs: list[AlertLogItem]
+    monitored_products: list[MonitoredProductItem] = Field(default_factory=list)
 
 
 class AlertTestRequest(BaseModel):

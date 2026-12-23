@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   BellRing,
-  Camera,
   ChevronsUpDown,
   Chrome,
   CreditCard,
@@ -10,10 +9,9 @@ import {
   History,
   LogOut,
   Menu,
-  MessageSquareText,
+  PlusCircle,
   Settings,
   ShieldCheck,
-  UploadCloud,
   X,
 } from 'lucide-react';
 import type { AccountSection, HealthResponse, PlanId } from '../types';
@@ -50,6 +48,7 @@ interface SidebarProps {
 
 interface NavItemConfig {
   id: NavTab;
+  matchTabs?: NavTab[];
   label: string;
   description: string;
   icon: typeof BarChart3;
@@ -104,57 +103,47 @@ export function Sidebar({
 
   const mainNav: NavItemConfig[] = [
     {
+      id: 'ingest',
+      label: 'Quét sản phẩm mới',
+      description: 'Dán bình luận hoặc tải file',
+      icon: PlusCircle,
+    },
+    {
       id: 'overview',
-      label: 'Tổng quan sản phẩm',
-      description: 'KPI, biểu đồ & bằng chứng',
+      matchTabs: ['overview', 'vision', 'optimizer'],
+      label: 'Báo cáo sản phẩm',
+      description: 'Lỗi khách chê & việc cần làm',
       icon: BarChart3,
       badge: hasLiveResult ? 'Live' : undefined,
       badgeTone: 'live',
     },
     {
-      id: 'ingest',
-      label: 'Nạp & Quét dữ liệu',
-      description: 'CSV, Excel, dán text',
-      icon: UploadCloud,
-    },
-    {
       id: 'compare',
-      label: 'So sánh đối thủ',
-      description: 'Đối đầu 2 sản phẩm',
+      matchTabs: ['compare', 'progress'],
+      label: 'Đối thủ & Tiến độ',
+      description: 'Soi 3–5 đối thủ & Trước – Sau',
       icon: GitCompareArrows,
     },
     {
-      id: 'vision',
-      label: 'Soi ảnh lỗi thực tế',
-      description: 'Đọc ảnh đánh giá 1-2 sao',
-      icon: Camera,
-    },
-    {
-      id: 'optimizer',
-      label: 'Tối ưu mô tả & CSKH',
-      description: 'Viết lại mô tả & mẫu trả lời',
-      icon: MessageSquareText,
+      id: 'history',
+      label: 'Sản phẩm đã quét',
+      description: 'Theo dõi rủi ro từng SKU',
+      icon: History,
+      badge: historyCount > 0 ? String(historyCount) : undefined,
     },
   ];
 
   const workspaceNav: NavItemConfig[] = [
     {
       id: 'alerts',
-      label: 'Cảnh báo tự động',
-      description: 'Báo qua Telegram khi nhiều sao xấu',
+      label: 'Cảnh báo Telegram',
+      description: 'Báo ngay khi có lỗi nặng',
       icon: BellRing,
     },
     {
-      id: 'history',
-      label: 'Kho báo cáo đã lưu',
-      description: 'Lịch sử phân tích của shop',
-      icon: History,
-      badge: historyCount > 0 ? String(historyCount) : undefined,
-    },
-    {
       id: 'extension',
-      label: 'Tiện ích Chrome',
-      description: 'Quét 1-click trên Shopee / TikTok',
+      label: 'Tiện ích quét 1-click',
+      description: 'Gom đánh giá Shopee, TikTok',
       icon: Chrome,
     },
   ];
@@ -204,7 +193,7 @@ export function Sidebar({
       </p>
       {items.map((item) => {
         const Icon = item.icon;
-        const active = activeTab === item.id;
+        const active = item.matchTabs ? item.matchTabs.includes(activeTab) : activeTab === item.id;
         return (
           <button
             key={item.id}
@@ -300,9 +289,9 @@ export function Sidebar({
 
       {/* Navigation groups */}
       <nav className="min-h-32 flex-1 space-y-3 overflow-y-auto px-3 py-3" aria-label="Điều hướng chính">
-        {isAdmin && renderNavGroup('Điều hành Chủ hệ thống', ownerNav)}
-        {renderNavGroup('Phân tích Đánh giá', mainNav)}
-        {renderNavGroup('Dữ liệu & Công cụ', workspaceNav)}
+        {isAdmin && renderNavGroup('Quản trị hệ thống', ownerNav)}
+        {renderNavGroup('Hành trình phân tích', mainNav)}
+        {renderNavGroup('Cảnh báo & Tiện ích', workspaceNav)}
       </nav>
 
       <QuotaCard {...usage} health={health} currentPlan={plan}
@@ -512,8 +501,8 @@ export function Topbar({
             onClick={onGoIngest}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-900 disabled:opacity-60 sm:px-3.5 sm:text-sm"
           >
-            <UploadCloud className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="whitespace-nowrap">Nạp dữ liệu</span>
+            <PlusCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="whitespace-nowrap">Quét sản phẩm mới</span>
           </button>
           <button
             type="button"

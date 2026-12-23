@@ -13,7 +13,7 @@ from app import storage
 from app.limits import next_midnight_timestamp
 from app.main import app
 
-OWNER = {"email": "owner@example.com", "password": "owner-test-passphrase"}
+OWNER = {"email": "owner@example.com", "password": "VaultAdmin!Key2026"}
 SETTINGS = {
     "payments_enabled": True, "bank_id": "TEST", "account_no": "TEST112233",
     "account_name": "Tài khoản thử nghiệm", "pro_price_vnd": 149000, "business_price_vnd": 399000,
@@ -253,7 +253,7 @@ def test_concurrent_single_bank_transfer_across_shops(client, owner):
     owner.post(SETTINGS_URL, json=SETTINGS).raise_for_status()
     with TestClient(app) as second:
         signup = second.post("/api/auth/register", json={
-            "email": "other-shop@example.com", "password": "second-test-passphrase",
+            "email": "other-shop@example.com", "password": "SecondTest!Pass2026",
         })
         second.headers["Authorization"] = "Bearer " + signup.json()["access_token"]
         paths = [order_path(client), order_path(second)]
@@ -390,7 +390,7 @@ def test_runtime_system_controls_banner_crm_notes_and_14d_series(client, owner):
     providers = client.get("/api/auth/providers").json()
     assert providers["registration_open"] is False and providers["email_signup_enabled"] is False
     assert client.post("/api/auth/register", json={
-        "email": "blocked-new@example.com", "password": "blocked-passphrase-123",
+        "email": "blocked-new@example.com", "password": "BlockedTest!Pass2026",
     }).status_code == 403
 
     # Runtime Gemini limit = 0 pauses checkout and sets project budget limit to 0
@@ -417,13 +417,13 @@ def test_runtime_system_controls_banner_crm_notes_and_14d_series(client, owner):
 def test_admin_full_shop_account_management(client, owner):
     # Non-admin cannot access any new admin user endpoints
     assert client.post(USERS, json={
-        "email": "nope@example.com", "password": "strong-password-1234",
+        "email": "nope@example.com", "password": "StrongShop!Pass2026",
     }).status_code == 403
 
     # 1. Admin creates a new Pro shop directly (bypassing OTP)
     created = owner.post(USERS, json={
         "email": "created.shop@example.com",
-        "password": "initial-password-1234",
+        "password": "InitialShop!Pass2026",
         "plan": "pro",
         "duration_days": 14,
         "admin_note": "Created by owner",
@@ -436,12 +436,12 @@ def test_admin_full_shop_account_management(client, owner):
 
     # Duplicate email returns 409
     assert owner.post(USERS, json={
-        "email": "created.shop@example.com", "password": "another-password-1234",
+        "email": "created.shop@example.com", "password": "AnotherShop!Pass2026",
     }).status_code == 409
 
     # Created shop can log in and save an analysis report
     login = client.post("/api/auth/login", json={
-        "email": "created.shop@example.com", "password": "initial-password-1234",
+        "email": "created.shop@example.com", "password": "InitialShop!Pass2026",
     })
     assert login.status_code == 200
     shop_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
@@ -474,13 +474,13 @@ def test_admin_full_shop_account_management(client, owner):
     assert client.get("/api/auth/me", headers=shop_headers).status_code == 401
 
     # 5. Admin resets shop password -> old password fails, new password works
-    reset = owner.post(f"{USERS}/{uid}/reset-password", json={"new_password": "brand-new-pass-9876"})
+    reset = owner.post(f"{USERS}/{uid}/reset-password", json={"new_password": "BrandNew!Shop9876"})
     assert reset.status_code == 200
     assert client.post("/api/auth/login", json={
-        "email": "created.shop@example.com", "password": "initial-password-1234",
+        "email": "created.shop@example.com", "password": "InitialShop!Pass2026",
     }).status_code == 401
     assert client.post("/api/auth/login", json={
-        "email": "created.shop@example.com", "password": "brand-new-pass-9876",
+        "email": "created.shop@example.com", "password": "BrandNew!Shop9876",
     }).status_code == 200
 
     # 6. Admin cannot delete self or a shop with approved paid orders

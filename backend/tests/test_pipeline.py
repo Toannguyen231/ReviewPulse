@@ -420,3 +420,497 @@ def test_glued_shopee_username_date_cleaning_and_multi_industry_ranking() -> Non
     agg = aggregate_results(len(synthetic_rows), synthetic_rows, [], synthetic_classified)
     assert agg["kpis"]["top_pain_point"] == "Chất lượng sản phẩm"
     assert agg["kpis"]["top_pain_point_count"] == 2
+
+
+def test_practical_vision_outputs_and_extension_image_url_security(
+    client: TestClient, monkeypatch
+) -> None:
+    from app import main as main_mod
+    from app.inputs import sanitize_review_image_url
+
+    # 1. Extension collects valid marketplace CDN photos and strips untrusted / SSRF URLs
+    good_shopee_img = "https://down-vn.img.susercontent.com/file/vn-11134103-7r98o-test123"
+    good_tiktok_img = "https://p16-oec-va.ibyteimg.com/tos-maliva-i-o3syd03w52-us/review_img.webp?x-expires=1899999999"
+    ext_resp = client.post(
+        "/api/analyze/extension",
+        json={
+            "product_title": "Áo thun cotton 250GSM",
+            "source_url": "https://shopee.vn/ao-thun-i.123.456",
+            "reviews": [
+                {
+                    "rating": 1,
+                    "author": "khach_img",
+                    "variant": "Trắng, L",
+                    "comment": "Áo bung chỉ vai và có vết ố vàng trên ngực rất xấu",
+                    "images": [
+                        good_shopee_img,
+                        good_tiktok_img,
+                        "http://127.0.0.1/secret.jpg",
+                        "https://evil.example.com/pixel.jpg",
+                        "https://user:pass@down-vn.img.susercontent.com/file/bad",
+                    ],
+                }
+            ],
+        },
+    )
+    assert ext_resp.status_code == 200
+    ext_data = ext_resp.json()
+    assert ext_data["reviews"][0]["images"] == [good_shopee_img, good_tiktok_img]
+
+    # 2. Manual upload returns upgraded practical Vision fields (responsibility, replies, Zalo note)
+    png_bytes = _make_png_bytes(48, 48, (220, 38, 38), (254, 226, 226))
+    upload_resp = client.post(
+        "/api/vision/analyze",
+        files=[("files", ("test-ao-loi-chi.png", png_bytes, "image/png"))],
+        data={
+            "product_title": "Áo thun cotton trắng",
+            "review_comments": "Áo mới nhận bị bung chỉ vai và dính vết ố bẩn",
+        },
+    )
+    assert upload_resp.status_code == 200
+    u_data = upload_resp.json()
+    assert u_data["batch_zalo_summary"] != ""
+    assert u_data["responsibility_counts"].get("Chất lượng hàng / QC") == 1
+    assert u_data["irrelevant_count"] == 0
+    finding = u_data["findings"][0]
+    assert finding["image_name"] == "test-ao-loi-chi.png"
+    assert finding["responsibility"] == "Chất lượng hàng / QC"
+    assert finding["is_relevant_evidence"] is True
+    assert finding["public_reply"] != ""
+    assert finding["internal_zalo_note"] != ""
+
+    # 3. Vision URL endpoint strictly rejects non-marketplace / SSRF URLs
+    for bad_url in (
+        "https://127.0.0.1/internal.png",
+        "https://100.64.0.1/cgnat.png",
+        "https://evil.example.com/fake.jpg",
+        "http://down-vn.img.susercontent.com/file/insecure.jpg",
+        "https://down-vn.img.susercontent.com:8443/file/port.jpg",
+    ):
+        assert sanitize_review_image_url(bad_url) == ""
+        bad_resp = client.post(
+            "/api/vision/analyze-urls",
+            json={"product_title": "Test", "items": [{"url": bad_url}]},
+        )
+        assert bad_resp.status_code == 400
+
+    # 4. Vision URL endpoint downloads allowlisted CDN images safely and preserves review context
+    monkeypatch.setattr(main_mod, "fetch_safe_review_image", lambda url, max_bytes: png_bytes)
+    url_resp = client.post(
+        "/api/vision/analyze-urls",
+        json={
+            "product_title": "Serum dưỡng ẩm 30ml",
+            "items": [
+                {
+                    "url": good_shopee_img,
+                    "rating": 1,
+                    "variant": "Chai 30ml",
+                    "comment": "Hộp móp nát và rò rỉ hết serum do vận chuyển",
+                }
+            ],
+        },
+    )
+    assert url_resp.status_code == 200
+    url_data = url_resp.json()
+    assert len(url_data["findings"]) == 1
+    f0 = url_data["findings"][0]
+    assert f0["source_url"] == good_shopee_img
+    assert f0["rating"] == 1
+    assert f0["variant"] == "Chai 30ml"
+    assert f0["responsibility"] == "Vận chuyển & Chống sốc"
+    assert f0["dispute_hint"] != ""
+    assert f0["public_reply"] != ""
+    assert f0["internal_zalo_note"] != ""
+
+
+def test_market_gap_multi_competitor_and_tenant_isolation(client: TestClient) -> None:
+    # Create 3 distinct competitor reports via extension endpoint
+    r1 = client.post(
+        "/api/analyze/extension",
+        json={
+            "product_title": "Áo thun Đối Thủ 1",
+            "source_url": "https://shopee.vn/ao-thun-1-i.100.101",
+            "reviews": [
+                {"rating": 1, "comment": "Vải mỏng dính và đường may bung chỉ ở vai rất tệ"},
+                {"rating": 1, "comment": "Shop bọc 1 lớp nilon rách hộp móp hết"},
+                {"rating": 5, "comment": "Áo mặc thoáng mát giao nhanh sẽ ủng hộ"},
+            ],
+        },
+    )
+    r2 = client.post(
+        "/api/analyze/extension",
+        json={
+            "product_title": "Áo thun Đối Thủ 2",
+            "source_url": "https://shopee.vn/ao-thun-2-i.100.102",
+            "reviews": [
+                {"rating": 1, "comment": "Chất vải xù lông sau 1 lần giặt và bung chỉ cổ áo"},
+                {"rating": 2, "comment": "Form nhỏ quá so với bảng size trên ảnh"},
+                {"rating": 5, "comment": "Giá tốt hợp lý đáng mua"},
+            ],
+        },
+    )
+    r3 = client.post(
+        "/api/analyze/extension",
+        json={
+            "product_title": "Áo thun Đối Thủ 3",
+            "source_url": "https://shopee.vn/ao-thun-3-i.100.103",
+            "reviews": [
+                {"rating": 1, "comment": "Áo có vết ố bẩn và vải rất nhanh xù lông"},
+                {"rating": 5, "comment": "Giao hàng nhanh đóng gói cẩn thận"},
+            ],
+        },
+    )
+    assert r1.status_code == 200 and r2.status_code == 200 and r3.status_code == 200
+    sids = [r1.json()["session_id"], r2.json()["session_id"], r3.json()["session_id"]]
+
+    # Reject duplicate / single session
+    bad_single = client.post(
+        "/api/market/analyze",
+        json={"session_ids": [sids[0], sids[0]]},
+    )
+    assert bad_single.status_code == 400
+
+    # Multi-competitor aggregation across all 3 rivals
+    resp = client.post(
+        "/api/market/analyze",
+        json={
+            "session_ids": sids,
+            "niche_name": "Áo thun cotton nam 250GSM",
+            "target_channel": "Cả hai sàn",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["competitor_count"] == 3
+    assert data["total_valid_reviews"] == 8
+    assert len(data["competitors"]) == 3
+    # Systemic #1 defect must be "Chất lượng sản phẩm" affecting 3/3 competitors
+    top_pain = data["market_pains"][0]
+    assert top_pain["category"] == "Chất lượng sản phẩm"
+    assert top_pain["affected_competitors"] == 3
+    assert top_pain["total_competitors"] == 3
+    assert len(top_pain["per_competitor"]) == 3
+    # Playbook includes sourcing checklist, Shopee cover angles & TikTok 3s hooks
+    pb = data["playbook"]
+    assert pb["market_summary"] != ""
+    assert len(pb["product_sourcing_checklist"]) >= 1
+    assert len(pb["shopee_cover_angles"]) >= 1
+    assert len(pb["tiktok_video_hooks"]) >= 1
+
+    # Cross-tenant isolation: another shop cannot analyze these session IDs (404)
+    other_reg = client.post(
+        "/api/auth/register",
+        json={"email": "rivalshop@example.com", "password": "Market!Check98#Xy"},
+    )
+    assert other_reg.status_code == 201
+    other_token = other_reg.json()["access_token"]
+    stolen = client.post(
+        "/api/market/analyze",
+        json={"session_ids": sids[:2]},
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert stolen.status_code == 404
+
+
+def test_urgent_fire_alarm_keywords_and_sku_tag_persistence(client: TestClient) -> None:
+    from app.alerts import find_urgent_keyword_matches
+
+    # 1. Configure high threshold (95%) + urgent keywords so ONLY keyword hit triggers alert
+    cfg_resp = client.post(
+        "/api/alerts/config",
+        json={
+            "enabled": True,
+            "channel": "telegram",
+            "telegram_bot_token": "",
+            "telegram_chat_id": "",
+            "webhook_url": "",
+            "negative_pct_threshold": 95.0,
+            "min_negative_reviews": 50,
+            "urgent_keywords": ["hàng giả", "vỡ", "rách", "thiếu hàng", "khác ảnh", "kích ứng"],
+        },
+    )
+    assert cfg_resp.status_code == 200
+    assert "kích ứng" in cfg_resp.json()["urgent_keywords"]
+
+    # 2. Negated praise ('không bị vỡ', 'không bị rách') must NOT fire urgent keyword alert
+    safe_resp = client.post(
+        "/api/analyze/extension",
+        json={
+            "product_title": "Lọ Serum An Toàn",
+            "source_url": "https://shopee.vn/serum-i.999.1001",
+            "reviews": [
+                {"rating": 5, "comment": "Shop bọc kỹ nên chai không bị vỡ, hộp không bị rách gì cả"},
+                {"rating": 3, "comment": "Giao hơi lâu nhưng sản phẩm nguyên vẹn không bị vỡ hay thiếu hàng"},
+            ],
+        },
+    )
+    assert safe_resp.status_code == 200
+    logs_after_safe = client.get("/api/alerts/config").json()["logs"]
+    assert len(logs_after_safe) == 0
+
+    # 3. Single urgent keyword review ('hàng giả' / 'vỡ') MUST fire automatic alert even below 95% threshold
+    urgent_resp = client.post(
+        "/api/analyze/extension",
+        json={
+            "product_title": "Lọ Serum Bị Lỗi Vỡ",
+            "source_url": "https://shopee.vn/serum-i.999.1002",
+            "reviews": [
+                {"rating": 5, "comment": "Sản phẩm dùng ổn giao hàng rất nhanh"},
+                {"rating": 5, "comment": "Mùi thơm dễ chịu, sẽ mua lại ủng hộ shop"},
+                {"rating": 5, "comment": "Đóng gói cẩn thận, chất lượng tốt trong tầm giá"},
+                {"rating": 1, "variant": "Chai 50ml", "comment": "Nghi hàng giả, chai bị vỡ chảy hết nước ra ngoài"},
+            ],
+        },
+    )
+    assert urgent_resp.status_code == 200
+    sid = urgent_resp.json()["session_id"]
+
+    after_cfg = client.get("/api/alerts/config").json()
+    assert len(after_cfg["logs"]) >= 1
+    latest_log = after_cfg["logs"][0]
+    assert latest_log["session_id"] == sid
+    assert "[KHẨN - TỪ KHÓA CHÁY NHÀ]" in latest_log["summary_text"]
+    assert "hàng giả" in latest_log["summary_text"]
+    assert "vỡ" in latest_log["summary_text"]
+
+    # Direct matcher sanity check
+    sess_obj = client.get(f"/api/sessions/{sid}").json()
+    from app.schemas import AnalysisResult
+    matches = find_urgent_keyword_matches(
+        AnalysisResult.model_validate(sess_obj),
+        ["hàng giả", "vỡ", "rách"],
+    )
+    assert len(matches) == 1
+    assert set(matches[0]["keywords"]) == {"hàng giả", "vỡ"}
+
+    # 4. Persistent SKU tagging & cross-tenant protection
+    tag_resp = client.post(f"/api/sessions/{sid}/tag", json={"sku_tag": "own_shop"})
+    assert tag_resp.status_code == 200
+    assert tag_resp.json()["sku_tag"] == "own_shop"
+
+    fetched = client.get(f"/api/sessions/{sid}").json()
+    assert fetched["sku_tag"] == "own_shop"
+    listed = client.get("/api/sessions").json()
+    matched_row = next(r for r in listed if r["session_id"] == sid)
+    assert matched_row["sku_tag"] == "own_shop"
+
+    # Invalid tag rejected (422)
+    bad_tag = client.post(f"/api/sessions/{sid}/tag", json={"sku_tag": "invalid_tag"})
+    assert bad_tag.status_code == 422
+
+    # Another shop cannot mutate our SKU tag (404)
+    other_reg = client.post(
+        "/api/auth/register",
+        json={"email": "otherowner@example.com", "password": "SafeTag!Test2026#"},
+    )
+    assert other_reg.status_code == 201
+    stolen_tag = client.post(
+        f"/api/sessions/{sid}/tag",
+        json={"sku_tag": "competitor"},
+        headers={"Authorization": f"Bearer {other_reg.json()['access_token']}"},
+    )
+    assert stolen_tag.status_code == 404
+
+
+def test_scheduled_watchlist_monitor_check_delta_and_alerts(monkeypatch, tmp_path) -> None:
+    from app import alerts as alerts_mod
+    from app.storage import init_db
+
+    monkeypatch.setenv("REVIEWPULSE_DB_PATH", str(tmp_path / "watchlist.db"))
+    monkeypatch.setenv("AUTH_SECRET", "watchlist-test-secret-key-2026-reviewpulse")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    init_db()
+
+    sent_payloads: list[dict] = []
+
+    class DummyResp:
+        status_code = 200
+
+    class DummyClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def post(self, url, json=None, **kwargs):
+            sent_payloads.append({"url": url, "json": json})
+            return DummyResp()
+
+    monkeypatch.setattr(alerts_mod.httpx, "Client", DummyClient)
+
+    client = TestClient(app)
+    reg = client.post(
+        "/api/auth/register",
+        json={"email": "watcher@example.com", "password": "Watch!List2026#Safe"},
+    )
+    assert reg.status_code == 201
+    client.headers["Authorization"] = f"Bearer {reg.json()['access_token']}"
+
+    # Configure Telegram Bot + urgent keywords
+    save_cfg = client.post(
+        "/api/alerts/config",
+        json={
+            "enabled": True,
+            "channel": "telegram",
+            "telegram_bot_token": "123456789:ABCdef_TestBotToken99",
+            "telegram_chat_id": "-100987654321",
+            "webhook_url": "",
+            "negative_pct_threshold": 25.0,
+            "min_negative_reviews": 3,
+            "urgent_keywords": ["hàng giả", "vỡ", "thiếu hàng"],
+        },
+    )
+    assert save_cfg.status_code == 200
+
+    # 1. Baseline pin (even with existing old 1-star review, MUST NOT spam Telegram)
+    baseline = client.post(
+        "/api/alerts/monitor-check",
+        json={
+            "product_key": "shopee.vn/111/222",
+            "product_title": "Thảm tập yoga chống trượt 8mm",
+            "source_url": "https://shopee.vn/tham-yoga-i.111.222",
+            "baseline_only": True,
+            "reviews": [
+                {"review_id": "old-1", "rating": 1, "comment": "Đánh giá cũ từ tháng trước bị vỡ"},
+                {"review_id": "old-2", "rating": 5, "comment": "Thảm dày êm rất thích"},
+            ],
+        },
+    )
+    assert baseline.status_code == 200
+    assert baseline.json()["status"] == "baseline_saved"
+    assert baseline.json()["alert_sent"] is False
+    assert len(sent_payloads) == 0
+
+    # 2. Same reviews again -> ok_no_new
+    same = client.post(
+        "/api/alerts/monitor-check",
+        json={
+            "product_key": "shopee.vn/111/222",
+            "product_title": "Thảm tập yoga chống trượt 8mm",
+            "source_url": "https://shopee.vn/tham-yoga-i.111.222",
+            "reviews": [
+                {"review_id": "old-1", "rating": 1, "comment": "Đánh giá cũ từ tháng trước bị vỡ"},
+                {"review_id": "old-2", "rating": 5, "comment": "Thảm dày êm rất thích"},
+            ],
+        },
+    )
+    assert same.status_code == 200
+    assert same.json()["status"] == "ok_no_new"
+    assert same.json()["new_reviews_count"] == 0
+    assert len(sent_payloads) == 0
+
+    # 3. New safe reviews (5-star + negated phrase 'không bị vỡ hay thiếu hàng') -> ok_no_risk
+    safe_new = client.post(
+        "/api/alerts/monitor-check",
+        json={
+            "product_key": "shopee.vn/111/222",
+            "product_title": "Thảm tập yoga chống trượt 8mm",
+            "source_url": "https://shopee.vn/tham-yoga-i.111.222",
+            "reviews": [
+                {"review_id": "old-2", "rating": 5, "comment": "Thảm dày êm rất thích"},
+                {"review_id": "new-safe-1", "rating": 5, "comment": "Giao nhanh đúng mẫu"},
+                {"review_id": "new-safe-2", "rating": 3, "comment": "Giao hơi chậm nhưng hàng nguyên vẹn không bị vỡ hay thiếu hàng"},
+            ],
+        },
+    )
+    assert safe_new.status_code == 200
+    assert safe_new.json()["status"] == "ok_no_risk"
+    assert safe_new.json()["new_reviews_count"] == 2
+    assert safe_new.json()["alert_sent"] is False
+    assert len(sent_payloads) == 0
+
+    # 4. Brand-new 1-star + urgent keyword -> MUST alert Telegram immediately!
+    risky_new = client.post(
+        "/api/alerts/monitor-check",
+        json={
+            "product_key": "shopee.vn/111/222",
+            "product_title": "Thảm tập yoga chống trượt 8mm",
+            "source_url": "https://shopee.vn/tham-yoga-i.111.222",
+            "reviews": [
+                {"review_id": "new-safe-1", "rating": 5, "comment": "Giao nhanh đúng mẫu"},
+                {
+                    "review_id": "new-bad-1",
+                    "rating": 1,
+                    "variant": "Tím 8mm",
+                    "comment": "Nghi hàng giả, hộp rách và bị vỡ phụ kiện kèm theo",
+                },
+            ],
+        },
+    )
+    assert risky_new.status_code == 200
+    body = risky_new.json()
+    assert body["status"] == "alerted"
+    assert body["alert_sent"] is True
+    assert body["new_reviews_count"] == 1
+    assert body["new_low_star_count"] == 1
+    assert body["new_urgent_count"] == 1
+    assert len(sent_payloads) == 1
+    assert "[THEO DÕI ĐỊNH KỲ] [KHẨN - REVIEW MỚI]" in sent_payloads[0]["json"]["text"]
+    assert "hàng giả" in sent_payloads[0]["json"]["text"]
+    assert "Tím 8mm" in sent_payloads[0]["json"]["text"]
+
+    # 5. Checking again does NOT duplicate alert
+    repeat = client.post(
+        "/api/alerts/monitor-check",
+        json={
+            "product_key": "shopee.vn/111/222",
+            "product_title": "Thảm tập yoga chống trượt 8mm",
+            "source_url": "https://shopee.vn/tham-yoga-i.111.222",
+            "reviews": [
+                {
+                    "review_id": "new-bad-1",
+                    "rating": 1,
+                    "variant": "Tím 8mm",
+                    "comment": "Nghi hàng giả, hộp rách và bị vỡ phụ kiện kèm theo",
+                },
+            ],
+        },
+    )
+    assert repeat.status_code == 200
+    assert repeat.json()["status"] == "ok_no_new"
+    assert len(sent_payloads) == 1
+
+    # 6. Verification blocked check preserves seen hashes & records status
+    blocked = client.post(
+        "/api/alerts/monitor-check",
+        json={
+            "product_key": "shopee.vn/111/222",
+            "product_title": "Thảm tập yoga chống trượt 8mm",
+            "source_url": "https://shopee.vn/tham-yoga-i.111.222",
+            "blocked": True,
+            "reviews": [],
+        },
+    )
+    assert blocked.status_code == 200
+    assert blocked.json()["status"] == "blocked"
+
+    # Verify config response lists monitored_products & alert log
+    cfg_after = client.get("/api/alerts/config").json()
+    assert len(cfg_after["monitored_products"]) == 1
+    mp = cfg_after["monitored_products"][0]
+    assert mp["product_key"] == "shopee.vn/111/222"
+    assert mp["seen_count"] == 5
+    assert mp["last_alert_count"] == 1
+    assert mp["last_status"] == "blocked"
+    assert any(log["session_id"] == "monitor" and log["status"] == "sent" for log in cfg_after["logs"])
+
+    # 7. Tenant isolation: another shop cannot see or delete our watchlist item
+    other_reg = client.post(
+        "/api/auth/register",
+        json={"email": "otherwatch@example.com", "password": "Strong!Pass9926#"},
+    )
+    assert other_reg.status_code == 201
+    other_hdr = {"Authorization": f"Bearer {other_reg.json()['access_token']}"}
+    assert client.get("/api/alerts/config", headers=other_hdr).json()["monitored_products"] == []
+    client.delete("/api/alerts/watchlist", params={"product_key": "shopee.vn/111/222"}, headers=other_hdr)
+    assert len(client.get("/api/alerts/config").json()["monitored_products"]) == 1
+
+    # Owner can delete cleanly
+    deleted = client.delete("/api/alerts/watchlist", params={"product_key": "shopee.vn/111/222"})
+    assert deleted.status_code == 200
+    assert deleted.json()["monitored_products"] == []
+

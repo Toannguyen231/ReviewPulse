@@ -68,7 +68,7 @@ def test_reports_share_five_across_batches_endpoints_and_sessions(client, live):
         assert report(client, kind)["mode"] == "gemini_live"
 
     login = client.post("/api/auth/login", json={
-        "email": "shop@example.com", "password": "local-test-password",
+        "email": "shop@example.com", "password": "LocalTest!Pass2026",
     })
     client.headers["Authorization"] = "Bearer " + login.json()["access_token"]
     storage.init_db()
@@ -108,7 +108,7 @@ def test_independent_shops_and_vietnam_midnight(client, live, clock):
     client.post("/api/listing/rewrite", json=LISTING)
     with TestClient(app) as other:
         token = other.post("/api/auth/register", json={
-            "email": "other@example.com", "password": "another-passphrase",
+            "email": "other@example.com", "password": "GammaVault!Key2026",
         }).json()["access_token"]
         other.headers["Authorization"] = "Bearer " + token
         assert other.post("/api/listing/rewrite", json={"session_id": sid}).status_code == 404
@@ -189,7 +189,7 @@ def test_ip_limit_across_shops_ignores_untrusted_headers(client, live, monkeypat
     assert report(client, "extension")["mode"] == "gemini_live"
     with TestClient(app) as other:
         token = other.post("/api/auth/register", json={
-            "email": "shop2@example.com", "password": "another-passphrase",
+            "email": "shop2@example.com", "password": "GammaVault!Key2026",
         }).json()["access_token"]
         other.headers["Authorization"] = "Bearer " + token
         blocked = other.post("/api/listing/rewrite", json=LISTING, headers={

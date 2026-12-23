@@ -99,14 +99,14 @@ export function ExtensionGuideView() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold text-slate-900">
-                  Tiện ích trình duyệt ReviewPulse VN (v2.2)
+                  Tiện ích trình duyệt ReviewPulse VN (v2.4)
                 </h2>
                 <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
                   Edge · Chrome · Cốc Cốc
                 </span>
               </div>
               <p className="mt-1 max-w-2xl text-xs text-slate-600 sm:text-sm">
-                Giúp chủ shop không cần ngồi copy tay file CSV/Excel — gom trực tiếp đánh giá đang hiển thị trên Shopee / TikTok Shop và gửi thẳng về bảng phân tích trong 1 lần bấm.
+                Tự động gom đánh giá <strong>kèm ảnh 1–2 sao</strong> trên Shopee / TikTok Shop và <strong>ghim 3–5 sản phẩm để theo dõi định kỳ</strong>, bắn Telegram ngay khi có đánh giá 1–2 sao mới hoặc từ khóa cháy nhà (không tốn lượt AI).
               </p>
             </div>
           </div>

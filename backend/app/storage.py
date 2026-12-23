@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import sqlite3
 import time
@@ -17,6 +18,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 from .schemas import (
+    DEFAULT_URGENT_KEYWORDS,
     AdminOrderItem,
     AdminProcessOrderInput,
     AdminSystemSettings,
@@ -27,6 +29,7 @@ from .schemas import (
     BillingOrderItem,
     BillingSettingsInput,
     CreateBillingOrderInput,
+    MonitoredProductItem,
     PromoCodeCreateInput,
     PromoCodeItem,
     PromoPreviewResponse,
@@ -208,9 +211,16 @@ def init_db() -> None:
                 source_url TEXT NOT NULL, mode TEXT NOT NULL,
                 total_reviews INTEGER NOT NULL, valid_reviews INTEGER NOT NULL,
                 negative_pct REAL NOT NULL, top_pain_point TEXT NOT NULL,
-                payload_json TEXT NOT NULL
+                payload_json TEXT NOT NULL,
+                sku_tag TEXT NOT NULL DEFAULT ''
             )
         """)
+        if db.postgres:
+            db.execute("ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS sku_tag TEXT NOT NULL DEFAULT ''")
+        else:
+            existing_as_cols = {c["name"] for c in db.execute("PRAGMA table_info(analysis_sessions)").fetchall()}
+            if "sku_tag" not in existing_as_cols:
+                db.execute("ALTER TABLE analysis_sessions ADD COLUMN sku_tag TEXT NOT NULL DEFAULT ''")
         db.execute("""
             CREATE INDEX IF NOT EXISTS shop_reports
             ON analysis_sessions(user_id, created_at DESC, session_id DESC)
@@ -222,9 +232,17 @@ def init_db() -> None:
                 enabled INTEGER NOT NULL DEFAULT 0, channel TEXT NOT NULL DEFAULT 'telegram',
                 telegram_bot_token TEXT NOT NULL DEFAULT '', telegram_chat_id TEXT NOT NULL DEFAULT '',
                 webhook_url TEXT NOT NULL DEFAULT '', negative_pct_threshold REAL NOT NULL DEFAULT 25.0,
-                min_negative_reviews INTEGER NOT NULL DEFAULT 3, updated_at TEXT NOT NULL
+                min_negative_reviews INTEGER NOT NULL DEFAULT 3,
+                urgent_keywords_json TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
             )
         """)
+        if db.postgres:
+            db.execute("ALTER TABLE alert_settings ADD COLUMN IF NOT EXISTS urgent_keywords_json TEXT NOT NULL DEFAULT ''")
+        else:
+            existing_al_cols = {c["name"] for c in db.execute("PRAGMA table_info(alert_settings)").fetchall()}
+            if "urgent_keywords_json" not in existing_al_cols:
+                db.execute("ALTER TABLE alert_settings ADD COLUMN urgent_keywords_json TEXT NOT NULL DEFAULT ''")
         db.execute(f"""
             CREATE TABLE IF NOT EXISTS alert_logs (
                 id {identity},
@@ -235,6 +253,24 @@ def init_db() -> None:
             )
         """)
         db.execute("CREATE INDEX IF NOT EXISTS shop_alerts ON alert_logs(user_id, id DESC)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS monitored_products (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                product_key TEXT NOT NULL,
+                product_title TEXT NOT NULL,
+                source_url TEXT NOT NULL DEFAULT '',
+                seen_hashes_json TEXT NOT NULL DEFAULT '[]',
+                seen_count INTEGER NOT NULL DEFAULT 0,
+                last_checked_at TEXT NOT NULL DEFAULT '',
+                last_new_count INTEGER NOT NULL DEFAULT 0,
+                last_alert_count INTEGER NOT NULL DEFAULT 0,
+                last_status TEXT NOT NULL DEFAULT '',
+                last_note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, product_key)
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS shop_monitored ON monitored_products(user_id, last_checked_at DESC)")
         db.execute("""
             CREATE TABLE IF NOT EXISTS verification_codes (
                 purpose TEXT NOT NULL,
@@ -326,14 +362,39 @@ def _normalize_user_row(row: Any) -> dict[str, Any]:
     }
 
 
-def create_user(email: str, password_hash: str) -> dict[str, Any] | None:
+def create_user(
+    email: str,
+    password_hash: str,
+    *,
+    display_name: str = "",
+    primary_platform: str = "Shopee",
+    industry: str = "",
+    contact_phone: str = "",
+) -> dict[str, Any] | None:
     user_id = uuid.uuid4().hex
+    safe_platform = (
+        primary_platform
+        if primary_platform in ("Shopee", "TikTok Shop", "Lazada", "Tiki", "Đa sàn")
+        else "Shopee"
+    )
     with _connect() as db:
         inserted = db.execute(
-            """INSERT INTO users (id, email, password_hash, created_at)
-               VALUES (?, ?, ?, ?)
+            """INSERT INTO users (
+                   id, email, password_hash, created_at,
+                   display_name, primary_platform, industry, contact_phone
+               )
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(email) DO NOTHING""",
-            (user_id, email, password_hash, _now()),
+            (
+                user_id,
+                email,
+                password_hash,
+                _now(),
+                display_name,
+                safe_platform,
+                industry,
+                contact_phone,
+            ),
         )
         if not inserted.rowcount:
             return None
@@ -815,7 +876,7 @@ def list_sessions_db(user_id: str, limit: int = MAX_STORED_SESSIONS) -> list[dic
     with _connect() as db:
         rows = db.execute(
             """SELECT session_id, created_at, product_title, source_url, mode,
-                      total_reviews, valid_reviews, negative_pct, top_pain_point
+                      total_reviews, valid_reviews, negative_pct, top_pain_point, sku_tag
                FROM analysis_sessions WHERE user_id = ?
                ORDER BY created_at DESC, session_id DESC LIMIT ?""",
             (user_id, limit),
@@ -826,10 +887,25 @@ def list_sessions_db(user_id: str, limit: int = MAX_STORED_SESSIONS) -> list[dic
 def get_session_db(user_id: str, session_id: str) -> AnalysisResult | None:
     with _connect() as db:
         row = db.execute(
-            "SELECT payload_json FROM analysis_sessions WHERE user_id = ? AND session_id = ?",
+            "SELECT payload_json, sku_tag FROM analysis_sessions WHERE user_id = ? AND session_id = ?",
             (user_id, session_id),
         ).fetchone()
-        return AnalysisResult.model_validate_json(row["payload_json"]) if row else None
+        if not row:
+            return None
+        parsed = AnalysisResult.model_validate_json(row["payload_json"])
+        tag = str(row["sku_tag"] or "")
+        if tag in ("", "own_shop", "competitor", "research"):
+            parsed.sku_tag = tag  # type: ignore[assignment]
+        return parsed
+
+
+def update_session_tag_db(user_id: str, session_id: str, sku_tag: str) -> bool:
+    safe_tag = sku_tag if sku_tag in ("", "own_shop", "competitor", "research") else ""
+    with _connect() as db:
+        return db.execute(
+            "UPDATE analysis_sessions SET sku_tag = ? WHERE user_id = ? AND session_id = ?",
+            (safe_tag, user_id, session_id),
+        ).rowcount > 0
 
 
 def delete_session_db(user_id: str, session_id: str) -> bool:
@@ -847,39 +923,78 @@ def mask_secret_token(token: str) -> str:
     return "***" if len(clean) <= 6 else f"***{clean[-4:]}"
 
 
+def normalize_urgent_keywords(raw: list[str] | None) -> list[str]:
+    if raw is None:
+        return list(DEFAULT_URGENT_KEYWORDS)
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        val = " ".join(str(item or "").strip().split())
+        if not val or any(ord(ch) < 32 for ch in val):
+            continue
+        val = val[:40]
+        key = val.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(val)
+        if len(cleaned) >= 25:
+            break
+    return cleaned
+
+
 def get_alert_settings_raw(user_id: str) -> dict[str, Any]:
     with _connect() as db:
         row = db.execute(
             """SELECT enabled, channel, telegram_bot_token, telegram_chat_id,
-                      webhook_url, negative_pct_threshold, min_negative_reviews
+                      webhook_url, negative_pct_threshold, min_negative_reviews,
+                      urgent_keywords_json
                FROM alert_settings WHERE user_id = ?""",
             (user_id,),
         ).fetchone()
         if not row:
             return AlertConfigInput().model_dump()
-        return {**dict(row), "enabled": bool(row["enabled"])}
+        raw_kw = str(row["urgent_keywords_json"] or "").strip()
+        if not raw_kw:
+            keywords = list(DEFAULT_URGENT_KEYWORDS)
+        else:
+            try:
+                parsed = json.loads(raw_kw)
+                keywords = normalize_urgent_keywords(parsed if isinstance(parsed, list) else [])
+            except (ValueError, TypeError):
+                keywords = list(DEFAULT_URGENT_KEYWORDS)
+        return {
+            **dict(row),
+            "enabled": bool(row["enabled"]),
+            "urgent_keywords": keywords,
+        }
 
 
 def update_alert_settings(user_id: str, inp: AlertConfigInput) -> None:
     token = inp.telegram_bot_token.strip()
     keep = token == "UNCHANGED" or token.startswith("***")
+    kw_json = json.dumps(normalize_urgent_keywords(inp.urgent_keywords), ensure_ascii=False)
     with _connect() as db:
         db.execute(
             """INSERT INTO alert_settings (
                 user_id, enabled, channel, telegram_bot_token, telegram_chat_id,
-                webhook_url, negative_pct_threshold, min_negative_reviews, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                webhook_url, negative_pct_threshold, min_negative_reviews,
+                urgent_keywords_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 enabled = excluded.enabled, channel = excluded.channel,
                 telegram_bot_token = CASE WHEN ? THEN alert_settings.telegram_bot_token
                                           ELSE excluded.telegram_bot_token END,
                 telegram_chat_id = excluded.telegram_chat_id, webhook_url = excluded.webhook_url,
                 negative_pct_threshold = excluded.negative_pct_threshold,
-                min_negative_reviews = excluded.min_negative_reviews, updated_at = excluded.updated_at""",
+                min_negative_reviews = excluded.min_negative_reviews,
+                urgent_keywords_json = excluded.urgent_keywords_json,
+                updated_at = excluded.updated_at""",
             (user_id, int(inp.enabled), inp.channel, "" if keep else token,
              inp.telegram_chat_id.strip(), inp.webhook_url.strip(),
              max(0.0, min(100.0, inp.negative_pct_threshold)),
-             max(1, min(1000, inp.min_negative_reviews)), _now(), keep),
+             max(1, min(1000, inp.min_negative_reviews)),
+             kw_json, _now(), keep),
         )
 
 
@@ -911,6 +1026,111 @@ def list_alert_logs(user_id: str, limit: int = 15) -> list[AlertLogItem]:
             (user_id, limit),
         ).fetchall()
         return [AlertLogItem(**dict(row)) for row in rows]
+
+
+MAX_MONITORED_PRODUCTS = 10
+MAX_SEEN_HASHES_PER_PRODUCT = 600
+
+
+def get_monitored_product_raw(user_id: str, product_key: str) -> dict[str, Any] | None:
+    with _connect() as db:
+        row = db.execute(
+            """SELECT product_key, product_title, source_url, seen_hashes_json, seen_count,
+                      last_checked_at, last_new_count, last_alert_count, last_status, last_note, created_at
+               FROM monitored_products WHERE user_id = ? AND product_key = ?""",
+            (user_id, product_key),
+        ).fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        try:
+            parsed = json.loads(str(data.get("seen_hashes_json") or "[]"))
+            data["seen_hashes"] = [str(x) for x in parsed if isinstance(x, str)] if isinstance(parsed, list) else []
+        except (ValueError, TypeError):
+            data["seen_hashes"] = []
+        return data
+
+
+def upsert_monitored_product(
+    user_id: str,
+    *,
+    product_key: str,
+    product_title: str,
+    source_url: str,
+    seen_hashes: list[str],
+    last_new_count: int,
+    alert_increment: int,
+    last_status: str,
+    last_note: str,
+) -> None:
+    trimmed_hashes = seen_hashes[-MAX_SEEN_HASHES_PER_PRODUCT:]
+    hashes_json = json.dumps(trimmed_hashes, ensure_ascii=False)
+    now_iso = _now()
+    with _connect() as db:
+        db.execute(
+            """INSERT INTO monitored_products (
+                user_id, product_key, product_title, source_url, seen_hashes_json,
+                seen_count, last_checked_at, last_new_count, last_alert_count,
+                last_status, last_note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, product_key) DO UPDATE SET
+                product_title = CASE WHEN excluded.product_title <> '' THEN excluded.product_title
+                                     ELSE monitored_products.product_title END,
+                source_url = CASE WHEN excluded.source_url <> '' THEN excluded.source_url
+                                  ELSE monitored_products.source_url END,
+                seen_hashes_json = excluded.seen_hashes_json,
+                seen_count = excluded.seen_count,
+                last_checked_at = excluded.last_checked_at,
+                last_new_count = excluded.last_new_count,
+                last_alert_count = monitored_products.last_alert_count + excluded.last_alert_count,
+                last_status = excluded.last_status,
+                last_note = excluded.last_note""",
+            (
+                user_id,
+                product_key[:256],
+                (product_title or "Sản phẩm đang theo dõi")[:500],
+                (source_url or "")[:1000],
+                hashes_json,
+                len(trimmed_hashes),
+                now_iso,
+                max(0, int(last_new_count)),
+                max(0, int(alert_increment)),
+                last_status[:40],
+                last_note[:300],
+                now_iso,
+            ),
+        )
+        # Keep watchlist bounded per shop
+        db.execute(
+            """DELETE FROM monitored_products WHERE user_id = ? AND product_key NOT IN (
+                SELECT product_key FROM monitored_products WHERE user_id = ?
+                ORDER BY last_checked_at DESC, created_at DESC LIMIT ?
+            )""",
+            (user_id, user_id, MAX_MONITORED_PRODUCTS),
+        )
+
+
+def list_monitored_products(user_id: str) -> list[MonitoredProductItem]:
+    with _connect() as db:
+        rows = db.execute(
+            """SELECT product_key, product_title, source_url, seen_count,
+                      last_checked_at, last_new_count, last_alert_count,
+                      last_status, last_note
+               FROM monitored_products
+               WHERE user_id = ?
+               ORDER BY last_checked_at DESC, created_at DESC
+               LIMIT ?""",
+            (user_id, MAX_MONITORED_PRODUCTS),
+        ).fetchall()
+        return [MonitoredProductItem(**dict(row)) for row in rows]
+
+
+def delete_monitored_product(user_id: str, product_key: str) -> bool:
+    with _connect() as db:
+        return db.execute(
+            "DELETE FROM monitored_products WHERE user_id = ? AND product_key = ?",
+            (user_id, product_key),
+        ).rowcount > 0
 
 
 # ---- Explicit transfer instructions and manual owner reconciliation ----

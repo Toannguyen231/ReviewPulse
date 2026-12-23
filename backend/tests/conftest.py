@@ -61,7 +61,7 @@ def isolated_database(tmp_path, monkeypatch):
 def client():
     with TestClient(app) as api:
         response = api.post("/api/auth/register", json={
-            "email": "shop@example.com", "password": "local-test-password",
+            "email": "shop@example.com", "password": "LocalTest!Pass2026",
         })
         assert response.status_code == 201, response.text
         api.headers["Authorization"] = "Bearer " + response.json()["access_token"]
