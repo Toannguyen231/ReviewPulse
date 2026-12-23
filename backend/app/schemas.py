@@ -604,6 +604,86 @@ class AlertTestRequest(BaseModel):
     dry_run: bool = True
 
 
+# --- In-App Customer Support & Report Assistant ---
+
+AssistantTabTarget = Literal[
+    "overview",
+    "ingest",
+    "compare",
+    "progress",
+    "vision",
+    "optimizer",
+    "alerts",
+    "history",
+    "extension",
+    "billing",
+    "account",
+]
+
+
+AssistantContextTab = Literal[
+    "overview",
+    "ingest",
+    "compare",
+    "progress",
+    "vision",
+    "optimizer",
+    "alerts",
+    "history",
+    "extension",
+    "billing",
+    "account",
+    "admin",
+]
+
+
+class AssistantChatTurn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=400)
+
+
+class AssistantChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    message: str = Field(min_length=1, max_length=800)
+    active_tab: AssistantContextTab = "overview"
+    session_id: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9_-]{0,64}$")
+    history: list[AssistantChatTurn] = Field(default_factory=list, max_length=6)
+
+
+class AssistantActionItem(BaseModel):
+    label: str
+    tab: AssistantTabTarget
+
+
+class AssistantLLMOutput(BaseModel):
+    reply: str = Field(
+        description=(
+            "Câu trả lời tiếng Việt ngắn gọn, rõ ràng, thực chiến cho chủ shop Shopee/TikTok Shop "
+            "(tối đa 160 từ, gạch đầu dòng ngắn gọn khi liệt kê, KHÔNG dùng emoji)."
+        )
+    )
+    suggested_tabs: list[AssistantTabTarget] = Field(
+        default_factory=list,
+        description="Tối đa 2 mã tab phù hợp nhất để người dùng bấm chuyển nhanh nếu câu hỏi liên quan tính năng trên web.",
+    )
+    follow_up_prompts: list[str] = Field(
+        default_factory=list,
+        description="2 câu hỏi gợi ý tiếp theo rất ngắn (dưới 55 ký tự) phù hợp ngữ cảnh hiện tại.",
+    )
+
+
+class AssistantChatResponse(BaseModel):
+    reply: str
+    mode: Literal["gemini_live", "guide_fallback"]
+    suggested_actions: list[AssistantActionItem] = Field(default_factory=list)
+    follow_up_prompts: list[str] = Field(default_factory=list)
+    remaining_today: int
+    daily_limit: int
+
+
 # --- Shop subscriptions and owner operations ---
 
 PlanId = Literal["free", "pro", "business"]

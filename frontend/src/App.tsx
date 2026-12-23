@@ -38,6 +38,7 @@ import { ExtensionGuideView } from './components/ExtensionGuideView';
 import { HistoryView } from './components/HistoryView';
 import { KpiCards } from './components/KpiCards';
 import { ProductIntelligenceStrip } from './components/ProductIntelligenceStrip';
+import { SupportChatWidget } from './components/SupportChatWidget';
 import { UiFeedbackProvider, useUiFeedback } from './components/UiFeedback';
 import type {
   AccountSection,
@@ -496,7 +497,7 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
           onOpenAccount={() => openAccount('profile')}
         />
 
-        <main className="mx-auto w-full max-w-[1400px] flex-1 space-y-5 px-4 py-5 sm:px-6">
+        <main className="mx-auto w-full max-w-[1400px] flex-1 space-y-5 px-4 pt-5 pb-20 sm:px-6">
           {announcement?.enabled &&
             announcement.message &&
             dismissedBannerKey !== `${announcement.tone}:${announcement.title}:${announcement.message}` && (
@@ -1047,6 +1048,13 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
           {activeTab === 'extension' && <ExtensionGuideView />}
         </main>
       </div>
+
+      <SupportChatWidget
+        activeTab={activeTab}
+        activeSessionId={result?.session_id}
+        activeProductTitle={result?.product_title}
+        onNavigateTab={setActiveTab}
+      />
     </div>
   );
 }

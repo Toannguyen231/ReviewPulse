@@ -342,6 +342,16 @@ def read_daily_usage(user_id: str, expires_at: int) -> dict[str, int]:
         return {row["scope"]: row["used"] for row in rows}
 
 
+def read_usage_count(scope: str, subject: str, expires_at: int) -> int:
+    with _connect() as db:
+        row = db.execute(
+            """SELECT used FROM usage_counters
+               WHERE scope = ? AND subject = ? AND expires_at = ?""",
+            (scope, subject, expires_at),
+        ).fetchone()
+        return int(row["used"]) if row else 0
+
+
 def _normalize_user_row(row: Any) -> dict[str, Any]:
     data = dict(row)
     email = str(data["email"]).casefold()

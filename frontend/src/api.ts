@@ -15,6 +15,8 @@ import type {
   AlertTestResponse,
   AnalysisResult,
   AnalyzePayload,
+  AssistantChatResponse,
+  AssistantChatTurn,
   BillingOrderItem,
   BillingOverviewResponse,
   BillingSettingsInput,
@@ -705,6 +707,35 @@ export async function removeMonitoredProductApi(productKey: string): Promise<Ale
   });
   if (!res.ok) throw new Error('Không thể gỡ sản phẩm khỏi danh sách theo dõi.');
   return res.json() as Promise<AlertConfigResponse>;
+}
+
+export async function sendAssistantChatApi(payload: {
+  message: string;
+  active_tab: string;
+  session_id?: string;
+  history: AssistantChatTurn[];
+}): Promise<AssistantChatResponse> {
+  const res = await apiFetch('/assistant/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: payload.message,
+      active_tab: payload.active_tab,
+      session_id: payload.session_id ?? '',
+      history: payload.history.slice(-6),
+    }),
+  });
+  if (!res.ok) {
+    let message = 'Trợ lý tạm bận. Vui lòng thử lại sau vài giây.';
+    try {
+      const errJson = (await res.json()) as { detail?: string };
+      if (errJson.detail) message = errJson.detail;
+    } catch {
+      // Keep fallback message
+    }
+    throw new Error(message);
+  }
+  return res.json() as Promise<AssistantChatResponse>;
 }
 
 export async function saveAlertConfig(

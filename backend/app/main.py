@@ -47,6 +47,7 @@ from .alerts import (
     send_monitor_alert,
     send_or_simulate_alert,
 )
+from .assistant import answer_support_chat, is_secret_or_injection_probe
 from .auth import (
     CurrentAdmin,
     CurrentShop,
@@ -111,6 +112,8 @@ from .schemas import (
     AlertConfigResponse,
     AlertTestRequest,
     AnalysisResult,
+    AssistantChatRequest,
+    AssistantChatResponse,
     BillingOrderItem,
     BillingOverviewResponse,
     BillingSettingsInput,
@@ -173,6 +176,7 @@ from .storage import (
     mask_secret_token,
     preview_promo_code,
     process_billing_order,
+    read_usage_count,
     redeem_gift_code,
     reserve_usage,
     revoke_other_auth_sessions,
@@ -1014,6 +1018,68 @@ def remove_monitored_product(product_key: str, shop: CurrentShop) -> AlertConfig
     if clean_key:
         delete_monitored_product(shop.id, clean_key)
     return _build_alert_config_response(shop.id)
+
+
+ASSISTANT_DAILY_LIMITS: dict[str, int] = {
+    "free": 20,
+    "pro": 60,
+    "business": 120,
+}
+
+
+@app.post("/api/assistant/chat", response_model=AssistantChatResponse)
+async def assistant_chat(req: AssistantChatRequest, shop: CurrentShop) -> AssistantChatResponse:
+    """In-app customer support & report-aware AI chatbot (separate quota from analysis/tools)."""
+    now = int(time.time())
+    burst_end = now - now % 300 + 300
+    if not reserve_usage("assistant_burst", shop.id, now, burst_end, 15):
+        raise HTTPException(
+            429,
+            "Bạn đang gửi tin nhắn quá nhanh. Vui lòng đợi ít phút rồi hỏi tiếp nhé.",
+            headers={"Retry-After": str(burst_end - now)},
+        )
+
+    daily_limit = 120 if shop.role == "admin" else ASSISTANT_DAILY_LIMITS.get(shop.plan, 20)
+    midnight = next_midnight_timestamp()
+    if not reserve_usage("assistant_chat", shop.id, now, midnight, daily_limit):
+        raise HTTPException(
+            429,
+            f"Shop đã dùng hết {daily_limit} câu hỏi Trợ lý hôm nay. Lượt hỏi sẽ cấp mới vào 00:00 (UTC+7).",
+            headers={"Retry-After": str(max(60, midnight - now))},
+        )
+
+    used_today = read_usage_count("assistant_chat", shop.id, midnight)
+    remaining_today = max(0, daily_limit - used_today)
+
+    active_report = None
+    sid = req.session_id.strip()
+    if sid:
+        active_report = await asyncio.to_thread(get_session_db, shop.id, sid)
+
+    # Only consume global Gemini budget if AI is configured and the request is not a blocked probe
+    allow_gemini = False
+    if is_ai_configured() and not is_secret_or_injection_probe(req.message):
+        try:
+            cap = project_limit()
+            allow_gemini = cap > 0 and reserve_usage("gemini_calls", "project", now, midnight, cap)
+        except Exception:
+            allow_gemini = False
+
+    reply, mode, suggested_actions, follow_ups = await asyncio.to_thread(
+        answer_support_chat,
+        req,
+        result=active_report,
+        plan=shop.plan,
+        allow_gemini=allow_gemini,
+    )
+    return AssistantChatResponse(
+        reply=reply,
+        mode=mode,  # type: ignore[arg-type]
+        suggested_actions=suggested_actions,
+        follow_up_prompts=follow_ups,
+        remaining_today=remaining_today,
+        daily_limit=daily_limit,
+    )
 
 
 @app.post("/api/alerts/test")

@@ -339,6 +339,36 @@ export interface AlertTestResponse {
   log: AlertLogItem;
 }
 
+export interface AssistantChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AssistantActionItem {
+  label: string;
+  tab:
+    | 'overview'
+    | 'ingest'
+    | 'compare'
+    | 'progress'
+    | 'vision'
+    | 'optimizer'
+    | 'alerts'
+    | 'history'
+    | 'extension'
+    | 'billing'
+    | 'account';
+}
+
+export interface AssistantChatResponse {
+  reply: string;
+  mode: 'gemini_live' | 'guide_fallback';
+  suggested_actions: AssistantActionItem[];
+  follow_up_prompts: string[];
+  remaining_today: number;
+  daily_limit: number;
+}
+
 export interface HealthResponse {
   status: string;
   ai_configured: boolean;
