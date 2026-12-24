@@ -281,6 +281,26 @@
           border-radius: 7px;
           padding: 6px 8px;
         }
+        .empty-fallback {
+          font-size: 11px;
+          line-height: 1.45;
+          color: #1e3a8a;
+          background: #eff6ff;
+          border: 1px solid #93c5fd;
+          border-radius: 7px;
+          padding: 7px 8px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .btn-sel {
+          background: #ffffff;
+          border-color: #93c5fd;
+          color: #1e3a8a;
+          padding: 5px 8px;
+          font-size: 11.5px;
+        }
+        .btn-sel:hover:not(:disabled) { background: #dbeafe; }
         .photo-pill {
           display: flex;
           align-items: center;
@@ -403,6 +423,13 @@
             Mới chỉ gom được đánh giá 4–5 sao. Hãy bấm sang tab <strong>1 Sao / 2 Sao / 3 Sao</strong> trên trang để AI soi đủ lỗi sản phẩm.
           </div>
 
+          <div id="rp-empty-fallback" class="empty-fallback hidden" role="note">
+            <span>
+              <strong>Chưa thấy bình luận (0 review):</strong> (1) Cuộn xuống mục <strong>Đánh giá</strong> để sàn tải bình luận; hoặc (2) <strong>Bôi đen danh sách bình luận</strong> rồi bấm nút dưới (dự phòng khi sàn đổi giao diện).
+            </span>
+            <button type="button" id="rp-capture-sel" class="btn btn-sel">Gom vùng đang bôi đen</button>
+          </div>
+
           <div class="footer-actions">
             <button type="button" id="rp-analyze" class="btn btn-analyze">Phân tích ngay (0)</button>
             <button type="button" id="rp-clear" class="btn btn-clear">Xóa</button>
@@ -440,6 +467,9 @@
       $('rp-pill-text').textContent = `ReviewPulse (${s.total})`;
       const onlyHighStars = s.total > 0 && s.low === 0 && s.mid === 0;
       $('rp-star-hint').classList.toggle('hidden', !onlyHighStars);
+      if (s.total > 0) {
+        $('rp-empty-fallback').classList.add('hidden');
+      }
       const totalImgs = Number(s.imageCount || 0);
       const lowImgs = Number(s.lowImageCount || 0);
       const photoPill = $('rp-photo-pill');
@@ -456,12 +486,26 @@
       $('rp-toggle-live').textContent = liveEnabled ? 'Tạm dừng' : 'Bật lại';
     }
 
-    async function captureCurrent(sourceLabel = '', extractedPage = null, cursor = null) {
+    async function captureCurrent(sourceLabel = '', extractedPage = null, cursor = null, allowSelection = false) {
       if (hasBlockingGate() || isCapturing || typeof window.__reviewPulseExtract !== 'function') return null;
       isCapturing = true;
       try {
-        const extracted = extractedPage || window.__reviewPulseExtract({ ignoreSelection: true });
+        const extracted = extractedPage || window.__reviewPulseExtract({ ignoreSelection: !allowSelection });
         if (!extracted || !extracted.reviews || extracted.reviews.length === 0) {
+          if (Number($('rp-total').textContent || 0) === 0) {
+            $('rp-empty-fallback').classList.remove('hidden');
+            if (allowSelection) {
+              setStatus(
+                'Chưa có bình luận nào được bôi đen (hoặc quá ngắn). Hãy cuộn xuống mục Đánh giá hoặc dùng chuột quét chọn danh sách bình luận rồi bấm lại.',
+                'err',
+              );
+            } else {
+              setStatus(
+                'Chưa thấy đánh giá (0 review). Hãy cuộn xuống mục Đánh giá, hoặc bôi đen bình luận rồi bấm "Gom vùng đang bôi đen".',
+                '',
+              );
+            }
+          }
           return { added: 0, total: 0, reviews: [] };
         }
         const resp = await sendBg({
@@ -477,10 +521,13 @@
           checkpoint = resp.checkpoint || null;
           updateCounters(resp.starSummary);
           if (resp.added > 0) {
+            const modeTag = extracted.extractionMode === 'selection' ? 'bôi đen dự phòng' : sourceLabel;
             setStatus(
-              `+${resp.added} review mới${sourceLabel ? ` (${sourceLabel})` : ''}. Tổng giỏ: ${resp.total}.`,
+              `+${resp.added} review mới${modeTag ? ` (${modeTag})` : ''}. Tổng giỏ: ${resp.total}.`,
               'ok',
             );
+          } else if (allowSelection) {
+            setStatus(`Các bình luận đang bôi đen đã có trong giỏ (tổng ${resp.total} review).`, 'ok');
           }
           return { added: resp.added, total: resp.total, reviews: extracted.reviews };
         }
@@ -523,8 +570,14 @@
       $('rp-analyze').disabled = true;
       try {
         if (!fromRun && checkpoint) await resumeCollection();
-        if (!fromRun && !checkpoint) await captureCurrent();
+        if (!fromRun && !checkpoint) await captureCurrent('thủ công', null, null, true);
         if (hasBlockingGate() || closed || stopRequested) throw new Error('Đã dừng. Giỏ đánh giá vẫn được giữ.');
+        if (Number($('rp-total').textContent || 0) === 0) {
+          $('rp-empty-fallback').classList.remove('hidden');
+          throw new Error(
+            'Giỏ đánh giá đang trống (0 review). Hãy cuộn xuống mục Đánh giá để sàn tải xong, hoặc bôi đen danh sách bình luận rồi bấm "Gom vùng đang bôi đen".',
+          );
+        }
         setStatus('Đang phân tích giỏ đánh giá...');
         const resp = await sendBg({ type: 'RP_ANALYZE_BUFFER', finished: fromRun });
         if (!resp.ok) throw new Error(resp.error);
@@ -600,7 +653,12 @@
           checkRunning();
           const extracted = window.__reviewPulseExtract({ ignoreSelection: true });
           const signature = getReviewSignature(extracted.reviews);
-          if (!signature) throw new Error('Chưa đọc được đánh giá. Hãy mở mục Đánh giá rồi tiếp tục.');
+          if (!signature) {
+            $('rp-empty-fallback').classList.remove('hidden');
+            throw new Error(
+              'Chưa đọc được đánh giá (0 review). Hãy cuộn xuống mục Đánh giá rồi bấm Tiếp tục, hoặc bôi đen danh sách bình luận rồi bấm "Gom vùng đang bôi đen".',
+            );
+          }
           const pager = reviewPager();
           const samePage = resuming && (signature === checkpoint.signature ||
             (!checkpoint.signatureVersion && checkpoint.signature === JSON.stringify(extracted.reviews.map(r => [r.author, r.comment, r.rating]))));
@@ -717,6 +775,10 @@
     });
 
     $('rp-analyze').addEventListener('click', () => handleAnalyze());
+
+    $('rp-capture-sel').addEventListener('click', () => {
+      captureCurrent('bôi đen', null, null, true).catch((err) => setStatus(err.message, 'err'));
+    });
 
     $('rp-clear').addEventListener('click', async () => {
       const resp = await sendBg({ type: 'RP_CLEAR_BUFFER' });

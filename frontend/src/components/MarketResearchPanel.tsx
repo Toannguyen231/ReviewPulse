@@ -19,6 +19,7 @@ import {
 import { analyzeMarketGap, downloadMarketPlaybookMarkdown } from '../api';
 import type { MarketAnalyzeResponse, MarketTargetChannel } from '../types';
 import type { SavedReportItem } from '../utils/analytics';
+import { ShareReportControl } from './ShareReportControl';
 import { useUiFeedback } from './UiFeedback';
 
 interface MarketResearchPanelProps {
@@ -391,6 +392,12 @@ export function MarketResearchPanel({ options, onGoIngest }: MarketResearchPanel
                 <span>Tải trọn bộ Playbook (.md)</span>
               </button>
             </div>
+
+            {marketResult.report_id && (
+              <div className="mt-3.5 border-t border-slate-100 pt-3">
+                <ShareReportControl kind="market" targetId={marketResult.report_id} />
+              </div>
+            )}
 
             {marketResult.playbook.positioning_tip && (
               <div className="mt-3.5 flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 text-xs leading-relaxed text-slate-800">

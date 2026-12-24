@@ -592,7 +592,8 @@ async function handleCollectPage() {
     const extracted = await runExtractorOnActiveTab();
     if (!extracted.reviews || extracted.reviews.length === 0) {
       showFeedback(
-        'Chưa tìm thấy bình luận trên trang này. Hãy cuộn xuống mục Đánh giá hoặc bôi đen danh sách bình luận rồi thử lại.',
+        extracted.fallbackHint ||
+          'Chưa tìm thấy bình luận (0 review). Cách 1: cuộn xuống mục Đánh giá để sàn tải xong. Cách 2 (dự phòng khi sàn đổi giao diện): dùng chuột bôi đen danh sách bình luận rồi bấm Gom lại.',
         'error',
       );
       return;
@@ -607,8 +608,10 @@ async function handleCollectPage() {
     });
     if (!resp.ok) throw new Error(resp.error || 'Không thể lưu review vào giỏ tạm.');
     updateBufferUI(resp.starSummary);
+    const modeLabel =
+      extracted.extractionMode === 'selection' ? 'chế độ bôi đen dự phòng' : 'tự động đọc trang';
     showFeedback(
-      `Đã gom thêm ${resp.added} bình luận mới (${extracted.extractionMode}). Tổng giỏ tạm: ${resp.total} review.`,
+      `Đã gom thêm ${resp.added} bình luận mới (${modeLabel}). Tổng giỏ tạm: ${resp.total} review.`,
       'success',
     );
   } catch (err) {
@@ -638,6 +641,14 @@ async function handleAnalyzeOneClick() {
 
   try {
     const extracted = await runExtractorOnActiveTab();
+    if ((!extracted.reviews || extracted.reviews.length === 0) && (state.starSummary?.total || 0) === 0) {
+      showFeedback(
+        extracted.fallbackHint ||
+          'Chưa đọc được bình luận nào (0 review). Cách 1: cuộn xuống mục Đánh giá để sàn tải bình luận. Cách 2 (dự phòng khi sàn đổi giao diện): bôi đen danh sách bình luận rồi bấm "Gom thêm trang này".',
+        'error',
+      );
+      return;
+    }
     showFeedback('Đang gửi dữ liệu về backend ReviewPulse VN...', 'info');
     const resp = await sendBg({
       type: 'RP_ANALYZE_BUFFER',

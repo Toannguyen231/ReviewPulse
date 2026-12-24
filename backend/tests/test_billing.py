@@ -77,7 +77,13 @@ def test_default_off_validate_recipient_quote_and_isolate_billing(client, owner)
     billing = client.get(BILLING).json()
     assert not billing["payments_enabled"] and not billing["account_no"] and not billing["account_name"]
     assert billing["term_days"] == 30
-    assert billing["plans"]["free"]["analysis"] == 5
+    assert billing["plans"]["free"]["analysis"] == 3
+    assert billing["plans"]["free"]["tools"] == 2
+    assert billing["plans"]["free"]["max_reviews"] == 50
+    assert billing["plans"]["free"]["reset_days"] == 7
+    assert billing["plans"]["pro"]["reset_days"] == 1
+    assert billing["credit_pack_credits"] == 30
+    assert billing["credit_pack_days"] == 180
     assert client.post(ORDERS, json=PRO).status_code == 409
     for change in ({"account_no": ""}, {"account_name": " "}, {"bank_id": "https://invalid"},
                    {"pro_price_vnd": 1}, {"business_price_vnd": 149000}):
@@ -161,7 +167,9 @@ def test_exact_amount_unique_reference_renewal_and_expiry(client, owner):
     with storage._connect() as db:
         db.execute("UPDATE users SET plan_expires_at=? WHERE id=?", (int(time.time()) - 1, uid))
     assert client.get(BILLING).json()["current_plan"] == "free"
-    assert client.get("/api/quota").json()["analysis"]["limit"] == 5
+    expired_quota = client.get("/api/quota").json()
+    assert expired_quota["analysis"]["limit"] == 3
+    assert expired_quota["reset_period"] == "weekly"
     assert owner.get(OVERVIEW).json()["estimated_mrr_vnd"] == 0
     business = order_path(client, BIZ)
     assert owner.post(business, json={**APPROVAL, "transaction_ref": "TEST-REF-03",

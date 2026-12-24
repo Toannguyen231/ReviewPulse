@@ -5,11 +5,13 @@ import {
   Calendar,
   Check,
   Chrome,
+  Clapperboard,
   Copy,
   FileSpreadsheet,
   FileSearch,
   Filter,
   GitCompareArrows,
+  Image as ImageIcon,
   Inbox,
   Layers,
   LayoutGrid,
@@ -21,7 +23,6 @@ import {
   Sparkles,
   Star,
   TrendingDown,
-  TrendingUp,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -214,7 +215,7 @@ export function HeroAppFrame({ platform }: { platform: LandingPlatformId }) {
             <span className="h-2.5 w-2.5 rounded-full bg-lp-neutral-mark" />
           </span>
           <span className="font-lp-mono hidden text-xs text-lp-muted-fg sm:inline">
-            reviewpulse.ap.vn/overview
+            review-pulse-rho.vercel.app/overview
           </span>
         </div>
         <div className="flex items-center gap-3">
@@ -549,143 +550,99 @@ export function DiagnosisPreview() {
 /* ==================== TAB 2: COMPETITOR PREVIEW ==================== */
 
 export function CompetitorPreview() {
-  const products = [
-    {
-      tag: 'Shop của bạn',
-      name: 'Áo thun Cotton 250GSM Oversize',
-      meta: '63 review hợp lệ · 1–5 sao',
-      dot: 'bg-lp-primary',
-    },
-    {
-      tag: 'Đối thủ',
-      name: 'Áo thun Basic Local Brand',
-      meta: '14 review hợp lệ · 1–5 sao',
-      dot: 'bg-lp-warning-mark',
-    },
+  const competitors = [
+    { short: 'Đối thủ A', name: 'Áo thun 250GSM Shop A', neg: '41.2%', health: 52 },
+    { short: 'Đối thủ B', name: 'Local Brand Form Rộng B', neg: '36.8%', health: 58 },
+    { short: 'Đối thủ C', name: 'Tee Cotton Đứng Form C', neg: '29.4%', health: 66 },
   ];
 
-  const groups = [
-    { label: 'Chất lượng sản phẩm', you: 28.6, rival: 50.0 },
-    { label: 'Kích cỡ / Form dáng', you: 19.0, rival: 21.4 },
-    { label: 'Mô tả không đúng thực tế', you: 12.7, rival: 21.4 },
-    { label: 'Giao hàng & Vận chuyển', you: 17.5, rival: 21.4 },
-    { label: 'Tư vấn & CSKH', you: 17.5, rival: 14.3 },
+  const heatmap = [
+    { label: 'Chất lượng vải / Xù lông', cells: [38.4, 31.2, 24.0], affected: '3/3' },
+    { label: 'Kích cỡ / Form lệch bảng size', cells: [26.0, 22.5, 18.2], affected: '3/3' },
+    { label: 'Đóng gói / Móp hộp & mùi ẩm', cells: [14.8, 19.0, 11.5], affected: '3/3' },
   ];
 
-  const metrics = [
-    { label: 'Điểm sức khỏe đánh giá', you: '34', rival: '18', hint: 'Shop bạn cao hơn 16 điểm' },
-    { label: 'Tỉ lệ đánh giá tiêu cực', you: '60.3%', rival: '71.4%', hint: 'Shop bạn thấp hơn 11.1%' },
-  ];
+  const heatCell = (pct: number) =>
+    pct >= 30
+      ? 'bg-red-100 text-red-900 font-semibold'
+      : pct >= 20
+        ? 'bg-amber-100 text-amber-900 font-semibold'
+        : 'bg-slate-100 text-slate-700';
 
   return (
     <PreviewShell
-      title="So sánh trực tiếp với đối thủ"
-      subtitle="Cùng ngành · Áo thun nam · 02/11 – 13/12/2026"
-      badge="2 sản phẩm"
+      title="Soi gộp 3 đối thủ · Ngách Áo thun Cotton 250GSM"
+      subtitle="Shopee & TikTok Shop · 214 review hợp lệ đã lọc rác nhận xu"
+      badge="3 đối thủ"
     >
-      <div className="grid gap-2 sm:grid-cols-2">
-        {products.map((product) => (
-          <div key={product.tag} className="rounded-lg border border-lp-border bg-lp-muted/60 p-3.5">
-            <p className="flex items-center gap-1.5 text-xs font-medium text-lp-muted-fg">
-              <span className={`h-2 w-2 shrink-0 rounded-full ${product.dot}`} aria-hidden="true" />
-              {product.tag}
+      <div className="grid gap-2 sm:grid-cols-3">
+        {competitors.map((comp) => (
+          <div key={comp.short} className="rounded-lg border border-lp-border bg-lp-muted/60 p-3">
+            <p className="text-[11px] font-semibold text-lp-muted-fg">{comp.short}</p>
+            <p className="mt-0.5 truncate text-xs font-semibold text-lp-fg">{comp.name}</p>
+            <p className="font-lp-mono mt-1.5 flex items-center justify-between text-[11px] tabular-nums">
+              <span className="text-lp-warning">Tiêu cực {comp.neg}</span>
+              <span className="text-lp-primary">Điểm {comp.health}</span>
             </p>
-            <p className="mt-1.5 text-sm font-semibold text-lp-fg">{product.name}</p>
-            <p className="mt-0.5 text-xs text-lp-muted-fg">{product.meta}</p>
           </div>
         ))}
       </div>
 
-      <div className="mt-3 grid gap-2 sm:grid-cols-3">
-        {metrics.map((metric) => (
-          <div key={metric.label} className="rounded-lg border border-lp-border bg-lp-bg p-3.5">
-            <p className="text-xs font-medium text-lp-muted-fg">{metric.label}</p>
-            <p className="mt-1.5 flex flex-wrap items-baseline gap-x-1.5">
-              <span className="font-lp-mono text-xl leading-none font-semibold tabular-nums text-lp-primary">
-                {metric.you}
-              </span>
-              <span className="text-xs text-lp-muted-fg">so với</span>
-              <span className="font-lp-mono text-xl leading-none font-semibold tabular-nums text-lp-warning">
-                {metric.rival}
-              </span>
-            </p>
-            <p className="mt-2 text-xs text-lp-muted-fg">{metric.hint}</p>
-          </div>
-        ))}
-        <div className="rounded-lg border border-lp-border bg-lp-bg p-3.5">
-          <p className="text-xs font-medium text-lp-muted-fg">Lỗi #1 của cả hai bên</p>
-          <p className="mt-1.5 text-base leading-snug font-semibold text-lp-fg">Chất lượng sản phẩm</p>
-          <p className="mt-2 text-xs text-lp-muted-fg">
-            Shop bạn <span className="font-lp-mono tabular-nums">28.6%</span> · Đối thủ{' '}
-            <span className="font-lp-mono tabular-nums">50.0%</span>
-          </p>
+      <div className="mt-4 overflow-hidden rounded-lg border border-lp-border">
+        <div className="grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,0.55fr))_auto] gap-2 border-b border-lp-border bg-lp-muted/60 px-3 py-2 text-[11px] font-semibold text-lp-muted-fg">
+          <span>Bảng nhiệt tử huyệt toàn ngành</span>
+          <span className="text-center">ĐT A</span>
+          <span className="text-center">ĐT B</span>
+          <span className="text-center">ĐT C</span>
+          <span className="text-right">Dính lỗi</span>
         </div>
-      </div>
-
-      <div className="mt-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm font-semibold text-lp-fg">Tỉ lệ nhắc lỗi theo từng nhóm</p>
-          <div className="flex items-center gap-4 text-xs text-lp-muted-fg">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-lp-primary" aria-hidden="true" />
-              Shop của bạn
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-lp-warning-mark" aria-hidden="true" />
-              Đối thủ
-            </span>
-          </div>
-        </div>
-
-        <ul className="mt-3 flex flex-col gap-3">
-          {groups.map((group) => (
-            <li key={group.label}>
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="text-sm text-lp-fg">{group.label}</span>
-                <span className="font-lp-mono shrink-0 text-xs tabular-nums">
-                  <span className="text-lp-primary">{group.you.toFixed(1)}%</span>
-                  <span className="text-lp-muted-fg"> / </span>
-                  <span className="text-lp-warning">{group.rival.toFixed(1)}%</span>
+        <ul className="divide-y divide-lp-border">
+          {heatmap.map((row) => (
+            <li
+              key={row.label}
+              className="grid grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,0.55fr))_auto] items-center gap-2 px-3 py-2.5 text-xs"
+            >
+              <span className="truncate font-medium text-lp-fg">{row.label}</span>
+              {row.cells.map((pct, idx) => (
+                <span
+                  key={idx}
+                  className={`font-lp-mono rounded px-1.5 py-0.5 text-center text-[11px] tabular-nums ${heatCell(pct)}`}
+                >
+                  {pct.toFixed(1)}%
                 </span>
-              </div>
-              <div className="mt-1.5 flex flex-col gap-1" aria-hidden="true">
-                <span className="block h-1.5 overflow-hidden rounded-full bg-lp-track">
-                  <span
-                    className="block h-full rounded-full bg-lp-primary"
-                    style={{ width: `${(group.you / 50) * 100}%` }}
-                  />
-                </span>
-                <span className="block h-1.5 overflow-hidden rounded-full bg-lp-track">
-                  <span
-                    className="block h-full rounded-full bg-lp-warning-mark"
-                    style={{ width: `${(group.rival / 50) * 100}%` }}
-                  />
-                </span>
-              </div>
+              ))}
+              <span className="font-lp-mono text-right text-[11px] font-semibold text-lp-warning">
+                {row.affected}
+              </span>
             </li>
           ))}
         </ul>
       </div>
 
-      <div className="mt-5 grid gap-2 sm:grid-cols-2">
-        <div className="rounded-lg border border-lp-border bg-lp-accent p-3.5">
+      <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+        <div className="rounded-lg border border-blue-200 bg-lp-accent p-3.5">
           <p className="flex items-center gap-1.5 text-xs font-semibold text-lp-accent-fg">
-            <TrendingUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Cơ hội vượt mặt đối thủ
+            <ImageIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Góc ảnh bìa Shopee #1
           </p>
-          <p className="mt-1.5 text-xs leading-relaxed text-lp-fg">
-            Chất lượng sản phẩm: đối thủ bị chê <span className="font-lp-mono tabular-nums">50.0%</span>, shop bạn{' '}
-            <span className="font-lp-mono tabular-nums">28.6%</span>. Đưa ảnh cận đường may và tem thành phần lên đầu trang sản phẩm.
+          <p className="mt-1.5 text-xs font-semibold text-lp-fg">
+            “Cận chất vải 250GSM sau 10 lần giặt máy — không xù, không bai cổ”
+          </p>
+          <p className="mt-1 text-[11px] leading-relaxed text-lp-muted-fg">
+            Đánh thẳng lỗi xù lông khiến 3/3 đối thủ bị chấm 1–2 sao.
           </p>
         </div>
+
         <div className="rounded-lg border border-lp-warning-border bg-lp-warning-soft p-3.5">
           <p className="flex items-center gap-1.5 text-xs font-semibold text-lp-warning">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Cần cải thiện trước khi chạy quảng cáo
+            <Clapperboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Hook mở đầu TikTok 3 giây #1
           </p>
-          <p className="mt-1.5 text-xs leading-relaxed text-lp-fg">
-            Tư vấn &amp; CSKH: shop bạn bị nhắc <span className="font-lp-mono tabular-nums">17.5%</span>, đối thủ{' '}
-            <span className="font-lp-mono tabular-nums">14.3%</span>. Rút thời gian phản hồi chat xuống dưới 15 phút.
+          <p className="mt-1.5 text-xs font-semibold text-lp-fg">
+            “Đừng mua áo 250GSM trước khi kéo cổ áo và soi bề mặt vải như thế này!”
+          </p>
+          <p className="mt-1 text-[11px] leading-relaxed text-lp-muted-fg">
+            Cầm bàn chải chà thử vải trong 3 giây đầu rồi đối chiếu bảng size theo chiều cao/cân nặng.
           </p>
         </div>
       </div>

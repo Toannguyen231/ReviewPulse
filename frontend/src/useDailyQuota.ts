@@ -21,7 +21,12 @@ export function useDailyQuota() {
         setQuota(data);
         setFailed(false);
         const expiresAt = (data.plan_expires_at ?? 0) * 1000;
-        const nextChange = Math.min(Date.parse(data.resets_at), expiresAt > Date.now() ? expiresAt : Infinity);
+        const creditExpiresAt = (data.credit_expires_at ?? 0) * 1000;
+        const nextChange = Math.min(
+          Date.parse(data.resets_at),
+          expiresAt > Date.now() ? expiresAt : Infinity,
+          creditExpiresAt > Date.now() ? creditExpiresAt : Infinity,
+        );
         const untilReset = nextChange - Date.now();
         timer = window.setTimeout(refresh, untilReset > 0 ? untilReset + 500 : 60_000);
       } catch {

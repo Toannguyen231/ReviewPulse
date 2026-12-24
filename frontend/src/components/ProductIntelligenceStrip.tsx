@@ -25,6 +25,7 @@ import {
   detectPlatform,
   estimateMonthlyReturnLoss,
 } from '../utils/analytics';
+import { ShareReportControl } from './ShareReportControl';
 import { useUiFeedback } from './UiFeedback';
 
 interface ProductIntelligenceStripProps {
@@ -266,6 +267,12 @@ export function ProductIntelligenceStrip({
             </div>
           </div>
         </div>
+
+        {result.session_id && (
+          <div className="mt-3.5 border-t border-slate-100 pt-3">
+            <ShareReportControl kind="session" targetId={result.session_id} />
+          </div>
+        )}
       </section>
 
       {/* Business Decision Row: Sourcing Verdict + Monthly Return Loss Calculator */}

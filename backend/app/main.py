@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -76,6 +77,7 @@ from .inputs import (
     validate_rows,
 )
 from .limits import (
+    AiReservation,
     DailyQuota,
     LimitedShop,
     check_ip_limit,
@@ -84,7 +86,9 @@ from .limits import (
     plan_limits,
     project_budget,
     project_limit,
-    reserve_ai,
+    refund_ai_slot,
+    reserve_ai_slot,
+    user_has_active_credits,
 )
 from .mailer import get_google_client_id, is_email_delivery_enabled
 from .sampling import prepare_sample, rating_counts, report_context
@@ -123,6 +127,10 @@ from .schemas import (
     ListingRewriteResponse,
     MarketAnalyzeRequest,
     MarketAnalyzeResponse,
+    MarketCoverAngle,
+    MarketPlaybookLLMOutput,
+    MarketPraiseRow,
+    MarketVideoHook,
     MonitorCheckRequest,
     MonitorCheckResponse,
     OrderStatus,
@@ -130,9 +138,18 @@ from .schemas import (
     PromoCodeItem,
     PromoCodeToggleInput,
     PromoPreviewResponse,
+    PublicMarketCategoryCell,
+    PublicMarketCompetitor,
+    PublicMarketPainRow,
+    PublicMarketReport,
+    PublicReviewItem,
+    PublicSessionReport,
+    PublicShareResponse,
     RedeemCodeInput,
     RedeemCodeResponse,
     SessionTagInput,
+    ShareStatusResponse,
+    ShareToggleInput,
     SystemAnnouncementResponse,
     VisionAnalyzeResponse,
     VisionAnalyzeUrlsRequest,
@@ -155,6 +172,7 @@ from .storage import (
     change_user_password,
     clear_user_reports,
     create_billing_order,
+    create_public_share,
     delete_alert_settings,
     delete_monitored_product,
     delete_own_account,
@@ -164,6 +182,7 @@ from .storage import (
     get_alert_settings_raw,
     get_monitored_product_raw,
     get_public_announcement,
+    get_public_share_status,
     get_session_db,
     get_system_settings,
     get_user_auth_record,
@@ -176,12 +195,15 @@ from .storage import (
     mask_secret_token,
     preview_promo_code,
     process_billing_order,
+    read_public_share_record,
     read_usage_count,
     redeem_gift_code,
     reserve_usage,
     revoke_other_auth_sessions,
+    revoke_public_share,
     revoke_user_auth_session_by_ref,
     claim_collection,
+    save_market_report_db,
     save_session_db,
     shop_billing,
     update_account_profile,
@@ -284,7 +306,7 @@ app = FastAPI(
     title="ReviewPulse VN API",
     description="Phân tích đánh giá và quản lý báo cáo riêng cho từng shop.",
     openapi_url=None if production() else "/openapi.json",
-    version="2.1.0",
+    version="3.0.0",
 )
 
 app.include_router(auth_router)
@@ -307,7 +329,11 @@ async def validation_error(request: Request, exc: RequestValidationError):
 @app.middleware("http")
 async def protect_api(request: Request, call_next):
     try:
-        if request.method == "POST":
+        if (
+            request.method == "POST"
+            or request.url.path.startswith("/api/public/share/")
+            or request.url.path == "/api/public/demo"
+        ):
             await asyncio.to_thread(check_ip_limit, request)
     except HTTPException as exc:
         response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
@@ -364,20 +390,29 @@ def _load_input_rows(
     )
 
 
-def _reserve_analysis(user_id: str, rows: list[dict[str, Any]]) -> str | None:
+def _reserve_analysis(user_id: str, rows: list[dict[str, Any]]) -> AiReservation:
     if not rows:
-        return "Không có đánh giá phù hợp với giới hạn ký tự của mẫu. Hệ thống đã tự động thống kê toàn bộ dữ liệu."
+        return AiReservation(
+            admitted=False,
+            source="none",
+            reason="Không có đánh giá phù hợp với giới hạn ký tự của mẫu. Hệ thống đã tự động thống kê toàn bộ dữ liệu.",
+            user_id=user_id,
+            scope="analysis",
+            expires_at=next_midnight_timestamp(),
+            now_ts=int(time.time()),
+        )
     chars = sum(len(str(row["review_id"])) + len(row["comment"]) for row in rows)
-    return reserve_ai(user_id, "analysis", chars=chars, reviews=len(rows))
+    return reserve_ai_slot(user_id, "analysis", chars=chars, reviews=len(rows))
 
 
-def _build_mode_note(used_live: bool, demo_reason: str | None) -> str:
+def _build_mode_note(used_live: bool, demo_reason: str | None, *, source: str = "daily") -> str:
     if used_live:
+        credit_hint = " (đã dùng 1 lượt từ Gói Lẻ dự phòng)" if source == "credit" else ""
         return (
-            f"Đang phân tích trực tiếp bằng {PUBLIC_AI_BRAND}. "
+            f"Đang phân tích trực tiếp bằng {PUBLIC_AI_BRAND}{credit_hint}. "
             "Toàn bộ số lượng và tỷ lệ % được hệ thống thống kê tự động chính xác."
         )
-    return demo_reason or "Gemini tạm gián đoạn. Đã tính một lượt và chuyển sang bộ phân tích tiêu chuẩn."
+    return demo_reason or "Gemini tạm gián đoạn. Hệ thống đã tự động hoàn lại lượt cho shop và chuyển sang bộ phân tích tiêu chuẩn."
 
 
 @app.get("/api/quota")
@@ -429,50 +464,59 @@ def _run_sync_pipeline(
             ),
         )
 
-    sample, classified_map = prepare_sample(valid_rows, plan)
+    has_credits = user_has_active_credits(user_id)
+    sample, classified_map = prepare_sample(valid_rows, plan, has_credits=has_credits)
     batches = split_batches(sample, BATCH_SIZE)
     gemini_reviews = 0
-    demo_reason = _reserve_analysis(user_id, sample)
-    used_live_all = demo_reason is None
+    reservation = _reserve_analysis(user_id, sample)
+    used_live_all = reservation.admitted
 
-    for batch in batches:
-        items, used_live, _ = classify_batch_with_fallback(batch, force_demo=not used_live_all)
-        if used_live:
-            gemini_reviews += sum(not item._missing_from_response for item in items)
-        else:
-            used_live_all = False
-        for item in items:
-            classified_map[item.review_id] = item
+    try:
+        for batch in batches:
+            items, used_live, _ = classify_batch_with_fallback(batch, force_demo=not used_live_all)
+            if used_live:
+                gemini_reviews += sum(not item._missing_from_response for item in items)
+            else:
+                used_live_all = False
+            for item in items:
+                classified_map[item.review_id] = item
 
-    agg = aggregate_results(len(raw_rows), valid_rows, spam_rows, classified_map)
-    action_report, report_live, _ = generate_report_with_fallback(
-        report_context(agg, len(sample) < len(valid_rows)), use_live=used_live_all
-    )
-    used_live_all = used_live_all and report_live
+        agg = aggregate_results(len(raw_rows), valid_rows, spam_rows, classified_map)
+        action_report, report_live, _ = generate_report_with_fallback(
+            report_context(agg, len(sample) < len(valid_rows)), use_live=used_live_all
+        )
+        used_live_all = used_live_all and report_live
 
-    mode = "gemini_live" if used_live_all else "demo_mock"
-    result = AnalysisResult(
-        product_title=product_title,
-        source_url=source_url,
-        session_id=session_id,
-        **(collection.model_dump(include=set(CollectionDetails.model_fields)) if collection else {}),
-        rating_counts=rating_counts(raw_rows),
-        gemini_reviews=gemini_reviews,
-        mode=mode,
-        mode_note=_build_mode_note(used_live_all, demo_reason),
-        model_name=PUBLIC_AI_BRAND if used_live_all else PUBLIC_FALLBACK_BRAND,
-        batch_count=len(batches),
-        batch_size=BATCH_SIZE,
-        kpis=agg["kpis"],
-        pain_points=agg["pain_points"],
-        praise_points=agg["praise_points"],
-        sentiments=agg["sentiments"],
-        action_report=action_report,
-        reviews=agg["reviews"],
-        filtered_spam=agg["filtered_spam"],
-        trends=agg["trends"],
-    )
-    return _save_session(user_id, result)
+        if reservation.admitted and not used_live_all:
+            refund_ai_slot(reservation)
+
+        mode = "gemini_live" if used_live_all else "demo_mock"
+        result = AnalysisResult(
+            product_title=product_title,
+            source_url=source_url,
+            session_id=session_id,
+            **(collection.model_dump(include=set(CollectionDetails.model_fields)) if collection else {}),
+            rating_counts=rating_counts(raw_rows),
+            gemini_reviews=gemini_reviews,
+            mode=mode,
+            mode_note=_build_mode_note(used_live_all, reservation.reason, source=reservation.source),
+            model_name=PUBLIC_AI_BRAND if used_live_all else PUBLIC_FALLBACK_BRAND,
+            batch_count=len(batches),
+            batch_size=BATCH_SIZE,
+            kpis=agg["kpis"],
+            pain_points=agg["pain_points"],
+            praise_points=agg["praise_points"],
+            sentiments=agg["sentiments"],
+            action_report=action_report,
+            reviews=agg["reviews"],
+            filtered_spam=agg["filtered_spam"],
+            trends=agg["trends"],
+        )
+        return _save_session(user_id, result)
+    except Exception:
+        if reservation.admitted:
+            refund_ai_slot(reservation)
+        raise
 
 
 @app.post("/api/analyze/sync", response_model=AnalysisResult)
@@ -577,8 +621,16 @@ def rewrite_listing(req: ListingRewriteRequest, shop: LimitedShop) -> ListingRew
     if not any([enriched_req.product_title.strip(), enriched_req.current_description.strip(),
                 enriched_req.top_pain_points, enriched_req.top_praise_points]):
         raise HTTPException(400, "Hãy nhập tên sản phẩm, mô tả hoặc chọn một báo cáo.")
-    reason = reserve_ai(shop.id, "tools", chars=len(enriched_req.model_dump_json()))
-    return rewrite_listing_with_fallback(enriched_req, demo_reason=reason)
+    reservation = reserve_ai_slot(shop.id, "tools", chars=len(enriched_req.model_dump_json()))
+    try:
+        resp = rewrite_listing_with_fallback(enriched_req, demo_reason=reservation.reason)
+    except Exception:
+        if reservation.admitted:
+            refund_ai_slot(reservation)
+        raise
+    if reservation.admitted and resp.mode != "gemini_live":
+        refund_ai_slot(reservation)
+    return resp
 
 
 @app.post("/api/market/analyze", response_model=MarketAnalyzeResponse)
@@ -597,13 +649,22 @@ def analyze_market_gap(req: MarketAnalyzeRequest, shop: LimitedShop) -> MarketAn
     market_agg = aggregate_market_sessions(sessions)
     niche_name = req.niche_name.strip() or sessions[0].product_title.strip() or "Ngách sản phẩm"
     chars = len(json.dumps(market_agg["_llm_context"], ensure_ascii=False))
-    reason = reserve_ai(shop.id, "tools", chars=chars)
-    return analyze_market_with_fallback(
-        niche_name=niche_name,
-        target_channel=req.target_channel,
-        market_agg=market_agg,
-        demo_reason=reason,
-    )
+    reservation = reserve_ai_slot(shop.id, "tools", chars=chars)
+    try:
+        resp = analyze_market_with_fallback(
+            niche_name=niche_name,
+            target_channel=req.target_channel,
+            market_agg=market_agg,
+            demo_reason=reservation.reason,
+        )
+    except Exception:
+        if reservation.admitted:
+            refund_ai_slot(reservation)
+        raise
+    if reservation.admitted and resp.mode != "gemini_live":
+        refund_ai_slot(reservation)
+    report_id = save_market_report_db(shop.id, resp)
+    return resp.model_copy(update={"report_id": report_id})
 
 
 @app.post("/api/vision/analyze", response_model=VisionAnalyzeResponse)
@@ -675,14 +736,22 @@ async def vision_analyze(
             )
 
     chars = len(title_text) + len(comment_text) + sum(len(image["name"]) for image in images)
-    reason = await asyncio.to_thread(reserve_ai, shop.id, "tools", chars=chars)
-    return await asyncio.to_thread(
-        analyze_vision_with_fallback,
-        images,
-        comment_text,
-        demo_reason=reason,
-        product_title=title_text,
-    )
+    reservation = await asyncio.to_thread(reserve_ai_slot, shop.id, "tools", chars=chars)
+    try:
+        resp = await asyncio.to_thread(
+            analyze_vision_with_fallback,
+            images,
+            comment_text,
+            demo_reason=reservation.reason,
+            product_title=title_text,
+        )
+    except Exception:
+        if reservation.admitted:
+            await asyncio.to_thread(refund_ai_slot, reservation)
+        raise
+    if reservation.admitted and resp.mode != "gemini_live":
+        await asyncio.to_thread(refund_ai_slot, reservation)
+    return resp
 
 
 @app.post("/api/vision/analyze-urls", response_model=VisionAnalyzeResponse)
@@ -735,14 +804,22 @@ async def vision_analyze_urls(
         if img.get("review_comment")
     )
     chars = len(req.product_title) + len(combined_comments) + sum(len(image["name"]) for image in images)
-    reason = await asyncio.to_thread(reserve_ai, shop.id, "tools", chars=chars)
-    return await asyncio.to_thread(
-        analyze_vision_with_fallback,
-        images,
-        combined_comments,
-        demo_reason=reason,
-        product_title=req.product_title,
-    )
+    reservation = await asyncio.to_thread(reserve_ai_slot, shop.id, "tools", chars=chars)
+    try:
+        resp = await asyncio.to_thread(
+            analyze_vision_with_fallback,
+            images,
+            combined_comments,
+            demo_reason=reservation.reason,
+            product_title=req.product_title,
+        )
+    except Exception:
+        if reservation.admitted:
+            await asyncio.to_thread(refund_ai_slot, reservation)
+        raise
+    if reservation.admitted and resp.mode != "gemini_live":
+        await asyncio.to_thread(refund_ai_slot, reservation)
+    return resp
 
 
 def _build_alert_config_response(user_id: str) -> AlertConfigResponse:
@@ -1160,6 +1237,7 @@ async def analyze_stream(
         def emit(payload: dict[str, Any]) -> str:
             return json.dumps(payload, ensure_ascii=False) + "\n"
 
+        reservation: AiReservation | None = None
         try:
             yield emit(
                 {
@@ -1183,7 +1261,10 @@ async def analyze_stream(
                 )
                 return
 
-            sample, classified_map = await asyncio.to_thread(prepare_sample, valid_rows, shop.plan)
+            has_credits = await asyncio.to_thread(user_has_active_credits, shop.id)
+            sample, classified_map = await asyncio.to_thread(
+                prepare_sample, valid_rows, shop.plan, has_credits=has_credits
+            )
             batches = split_batches(sample, BATCH_SIZE)
             gemini_reviews = 0
             total_batches = len(batches)
@@ -1199,8 +1280,8 @@ async def analyze_stream(
                 }
             )
 
-            demo_reason = await asyncio.to_thread(_reserve_analysis, shop.id, sample)
-            used_live_all = demo_reason is None
+            reservation = await asyncio.to_thread(_reserve_analysis, shop.id, sample)
+            used_live_all = reservation.admitted
 
             for idx, batch in enumerate(batches, start=1):
                 pct = 25 + int((idx / max(total_batches, 1)) * 55)
@@ -1248,13 +1329,16 @@ async def analyze_stream(
             )
             used_live_all = used_live_all and report_live
 
+            if reservation.admitted and not used_live_all:
+                await asyncio.to_thread(refund_ai_slot, reservation)
+
             mode = "gemini_live" if used_live_all else "demo_mock"
             result = await asyncio.to_thread(
                 _save_session, shop.id,
                 AnalysisResult(
                     product_title="Dữ liệu đánh giá sản phẩm" if use_sample else (file.filename or "" if file else ""),
                     mode=mode,
-                    mode_note=_build_mode_note(used_live_all, demo_reason),
+                    mode_note=_build_mode_note(used_live_all, reservation.reason, source=reservation.source),
                     model_name=PUBLIC_AI_BRAND if used_live_all else PUBLIC_FALLBACK_BRAND,
                     batch_count=total_batches,
                     gemini_reviews=gemini_reviews,
@@ -1280,6 +1364,8 @@ async def analyze_stream(
                 }
             )
         except Exception as exc:
+            if reservation is not None and reservation.admitted:
+                await asyncio.to_thread(refund_ai_slot, reservation)
             logger.warning("Review analysis or storage failed (%s)", type(exc).__name__)
             yield emit({"type": "error", "message": "Không thể phân tích hoặc lưu báo cáo. Vui lòng thử lại."})
 
@@ -1444,6 +1530,8 @@ def billing_overview(shop: CurrentShop) -> BillingOverviewResponse:
     return BillingOverviewResponse(
         current_plan=shop.plan,
         plan_expires_at=shop.plan_expires_at,
+        credit_balance=shop.credit_balance,
+        credit_expires_at=shop.credit_expires_at,
         plans={plan: plan_limits(plan) for plan in ("free", "pro", "business")},
         checkout_available=billing["payments_enabled"] and is_ai_configured() and project_limit() > 0,
         **billing,
@@ -1611,3 +1699,412 @@ def post_admin_system_settings(
 @app.get("/api/admin/audit", response_model=list[AdminAuditItem])
 def get_admin_audit(_: CurrentAdmin) -> list[dict[str, Any]]:
     return admin_audit_log()
+
+
+# ---- Public Read-Only Report Sharing (/share/<token>) ----
+
+DEMO_PUBLIC_SHARE_SLUG = "mau-soi-3-doi-thu"
+_SHARE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def _sanitize_public_session(raw_json: str) -> PublicSessionReport:
+    parsed = AnalysisResult.model_validate_json(raw_json)
+    # Prioritize negative & neutral reviews for public evidence, strip author & internal IDs
+    ordered_reviews = sorted(
+        parsed.reviews,
+        key=lambda r: (0 if r.sentiment == "negative" else 1 if r.sentiment == "neutral" else 2),
+    )[:40]
+    public_reviews = [
+        PublicReviewItem(
+            rating=r.rating,
+            created_at=r.created_at,
+            variant=r.variant,
+            comment=r.comment,
+            sentiment=r.sentiment,
+            categories=r.categories,
+            key_quote=r.key_quote,
+            summary_point=r.summary_point,
+        )
+        for r in ordered_reviews
+    ]
+    return PublicSessionReport(
+        product_title=parsed.product_title or "Báo cáo phân tích đánh giá sản phẩm",
+        source_url=source_link(parsed.source_url),
+        marketplace_rating=parsed.marketplace_rating,
+        marketplace_rating_count=parsed.marketplace_rating_count,
+        rating_counts=parsed.rating_counts,
+        mode=parsed.mode,
+        kpis=parsed.kpis,
+        pain_points=parsed.pain_points,
+        praise_points=parsed.praise_points,
+        sentiments=parsed.sentiments,
+        action_report=parsed.action_report,
+        reviews=public_reviews,
+        trends=parsed.trends,
+    )
+
+
+def _sanitize_public_market(raw_json: str) -> PublicMarketReport:
+    parsed = MarketAnalyzeResponse.model_validate_json(raw_json)
+    id_to_key = {comp.session_id: f"c{idx}" for idx, comp in enumerate(parsed.competitors, start=1)}
+    competitors = [
+        PublicMarketCompetitor(
+            key=id_to_key.get(comp.session_id, f"c{idx}"),
+            product_title=comp.product_title,
+            source_url=source_link(comp.source_url),
+            total_reviews=comp.total_reviews,
+            valid_reviews=comp.valid_reviews,
+            negative_pct=comp.negative_pct,
+            health_score=comp.health_score,
+            top_pain_point=comp.top_pain_point,
+            top_pain_point_pct=comp.top_pain_point_pct,
+        )
+        for idx, comp in enumerate(parsed.competitors, start=1)
+    ]
+    pains = [
+        PublicMarketPainRow(
+            category=row.category,
+            affected_competitors=row.affected_competitors,
+            total_competitors=row.total_competitors,
+            total_mentions=row.total_mentions,
+            market_pct=row.market_pct,
+            max_competitor_pct=row.max_competitor_pct,
+            quotes=row.quotes[:3],
+            per_competitor=[
+                PublicMarketCategoryCell(
+                    key=id_to_key.get(cell.session_id, f"c{c_idx}"),
+                    product_title=cell.product_title,
+                    count=cell.count,
+                    percentage=cell.percentage,
+                )
+                for c_idx, cell in enumerate(row.per_competitor, start=1)
+            ],
+        )
+        for row in parsed.market_pains
+    ]
+    return PublicMarketReport(
+        niche_name=parsed.niche_name,
+        target_channel=parsed.target_channel,
+        competitor_count=parsed.competitor_count,
+        total_reviews=parsed.total_reviews,
+        total_valid_reviews=parsed.total_valid_reviews,
+        total_spam_filtered=parsed.total_spam_filtered,
+        avg_negative_pct=parsed.avg_negative_pct,
+        competitors=competitors,
+        market_pains=pains,
+        market_praises=parsed.market_praises,
+        playbook=parsed.playbook,
+    )
+
+
+def _build_demo_public_market_share() -> PublicShareResponse:
+    demo_report = PublicMarketReport(
+        niche_name="Áo thun Cotton 250GSM Form Boxy (Mẫu phân tích 3 đối thủ Shopee / TikTok)",
+        target_channel="Cả hai sàn",
+        competitor_count=3,
+        total_reviews=420,
+        total_valid_reviews=318,
+        total_spam_filtered=102,
+        avg_negative_pct=34.6,
+        competitors=[
+            PublicMarketCompetitor(
+                key="c1",
+                product_title="Áo thun Boxy Local A (Top 1 Shopee)",
+                source_url="",
+                total_reviews=160,
+                valid_reviews=122,
+                negative_pct=36.9,
+                health_score=58,
+                top_pain_point="Chất lượng sản phẩm",
+                top_pain_point_pct=29.5,
+            ),
+            PublicMarketCompetitor(
+                key="c2",
+                product_title="Áo thun Cotton 250G Shop B (TikTok Mall)",
+                source_url="",
+                total_reviews=140,
+                valid_reviews=104,
+                negative_pct=31.7,
+                health_score=64,
+                top_pain_point="Kích cỡ / Form dáng",
+                top_pain_point_pct=24.0,
+            ),
+            PublicMarketCompetitor(
+                key="c3",
+                product_title="Áo thun Nam Oversize C (Best-seller)",
+                source_url="",
+                total_reviews=120,
+                valid_reviews=92,
+                negative_pct=34.8,
+                health_score=60,
+                top_pain_point="Chất lượng sản phẩm",
+                top_pain_point_pct=27.2,
+            ),
+        ],
+        market_pains=[
+            PublicMarketPainRow(
+                category="Chất lượng sản phẩm",
+                affected_competitors=3,
+                total_competitors=3,
+                total_mentions=85,
+                market_pct=26.7,
+                max_competitor_pct=29.5,
+                quotes=[
+                    "Vải ghi 250gsm mà cầm lên mỏng tang, giặt máy 1 lần cổ áo đã bai dão và xù lông.",
+                    "Đường may vai còn nhiều chỉ thừa, áo màu đen giặt nước đầu bị ra màu khá nhiều.",
+                ],
+                per_competitor=[
+                    PublicMarketCategoryCell(key="c1", product_title="Áo thun Boxy Local A", count=36, percentage=29.5),
+                    PublicMarketCategoryCell(key="c2", product_title="Áo thun Cotton 250G Shop B", count=24, percentage=23.1),
+                    PublicMarketCategoryCell(key="c3", product_title="Áo thun Nam Oversize C", count=25, percentage=27.2),
+                ],
+            ),
+            PublicMarketPainRow(
+                category="Kích cỡ / Form dáng",
+                affected_competitors=3,
+                total_competitors=3,
+                total_mentions=63,
+                market_pct=19.8,
+                max_competitor_pct=24.0,
+                quotes=[
+                    "Mình 1m70 65kg chọn L theo bảng size shop tư vấn mà áo ngắn cũn, giơ tay bị hở bụng.",
+                    "Form boxy nhưng vai quá rộng so với chiều dài, mặc bị thùng thình không giống ảnh mẫu.",
+                ],
+                per_competitor=[
+                    PublicMarketCategoryCell(key="c1", product_title="Áo thun Boxy Local A", count=22, percentage=18.0),
+                    PublicMarketCategoryCell(key="c2", product_title="Áo thun Cotton 250G Shop B", count=25, percentage=24.0),
+                    PublicMarketCategoryCell(key="c3", product_title="Áo thun Nam Oversize C", count=16, percentage=17.4),
+                ],
+            ),
+            PublicMarketPainRow(
+                category="Đóng gói & Bảo quản",
+                affected_competitors=3,
+                total_competitors=3,
+                total_mentions=39,
+                market_pct=12.3,
+                max_competitor_pct=15.2,
+                quotes=[
+                    "Bọc đúng 1 lớp túi nilon mỏng, về tới nơi rách toạc dính bụi đen lên áo trắng.",
+                ],
+                per_competitor=[
+                    PublicMarketCategoryCell(key="c1", product_title="Áo thun Boxy Local A", count=14, percentage=11.5),
+                    PublicMarketCategoryCell(key="c2", product_title="Áo thun Cotton 250G Shop B", count=11, percentage=10.6),
+                    PublicMarketCategoryCell(key="c3", product_title="Áo thun Nam Oversize C", count=14, percentage=15.2),
+                ],
+            ),
+            PublicMarketPainRow(
+                category="Mô tả không đúng thực tế",
+                affected_competitors=2,
+                total_competitors=3,
+                total_mentions=31,
+                market_pct=9.7,
+                max_competitor_pct=13.1,
+                quotes=[
+                    "Ảnh chụp màu kem sữa đẹp mà nhận ngoài đời ngả vàng xỉn, không giống hình quảng cáo.",
+                ],
+                per_competitor=[
+                    PublicMarketCategoryCell(key="c1", product_title="Áo thun Boxy Local A", count=16, percentage=13.1),
+                    PublicMarketCategoryCell(key="c2", product_title="Áo thun Cotton 250G Shop B", count=6, percentage=5.8),
+                    PublicMarketCategoryCell(key="c3", product_title="Áo thun Nam Oversize C", count=9, percentage=9.8),
+                ],
+            ),
+        ],
+        market_praises=[
+            MarketPraiseRow(
+                category="Chất lượng sản phẩm",
+                affected_competitors=3,
+                total_competitors=3,
+                total_mentions=94,
+                market_pct=29.6,
+                quotes=["Vải cotton dày dặn nhưng mặc vẫn thoáng mát, bo cổ ôm đẹp."],
+            ),
+            MarketPraiseRow(
+                category="Giá cả",
+                affected_competitors=3,
+                total_competitors=3,
+                total_mentions=71,
+                market_pct=22.3,
+                quotes=["Tầm giá săn sale rất hời so với các local brand ngoài shop."],
+            ),
+            MarketPraiseRow(
+                category="Giao hàng & Vận chuyển",
+                affected_competitors=3,
+                total_competitors=3,
+                total_mentions=58,
+                market_pct=18.2,
+                quotes=["Đặt hôm trước hôm sau đã nhận được hàng ngay."],
+            ),
+        ],
+        playbook=MarketPlaybookLLMOutput(
+            market_summary=(
+                "Tổng hợp 318 đánh giá hợp lệ (sau khi lọc 102 bình luận nhận xu) từ 3 đối thủ đầu ngành áo thun 250GSM. "
+                "Tử huyệt lớn nhất lặp lại ở cả 3/3 đối thủ là Chất lượng vải & bo cổ (26.7%) và Lệch chiều dài form Boxy (19.8%). "
+                "Đây là cơ hội rõ rệt để shop mới chiếm thị phần bằng cách cam kết đúng định lượng vải thật, test giặt máy thực tế và chuẩn hóa bảng đo chiều dài thân áo."
+            ),
+            product_sourcing_checklist=[
+                "Cân định lượng thực tế 1 áo size L tại xưởng (tối thiểu ~280-310g cho cotton 250GSM) và test giặt máy 3 vòng kiểm tra độ co rút & bai bo cổ.",
+                "Dùng bo cổ rib 2x2 dày >= 2.5cm và kiểm tra cắt sạch chỉ thừa vai/nách trước khi đóng túi.",
+                "Đo chính xác dài áo - rộng vai - ngang ngực từng size, bổ sung khuyến nghị chiều cao rõ ràng để khách không bị ngắn/hở bụng khi mặc form boxy.",
+                "Đóng gói 2 lớp (túi zip mờ chống bụi ẩm + túi niêm phong dày) đặc biệt cho màu trắng và kem.",
+            ],
+            shopee_cover_angles=[
+                MarketCoverAngle(
+                    headline="Cân định lượng 250GSM thật — Bo cổ dày không bai",
+                    attacked_pain="Chất lượng sản phẩm",
+                    visual_proof_idea="Chụp cận áo đặt trên cân tiểu ly hiển thị số gram thật kèm ảnh zoom macro bo cổ 2.5cm không xù lông sau giặt.",
+                ),
+                MarketCoverAngle(
+                    headline="Bảng số đo thật từng cm — Không lo ngắn hở bụng",
+                    attacked_pain="Kích cỡ / Form dáng",
+                    visual_proof_idea="Ảnh số 2 ghép 3 dáng người thật (1m65 / 1m72 / 1m78) mặc thử size M-L-XL kèm thước đo chiều dài thân áo rõ nét.",
+                ),
+                MarketCoverAngle(
+                    headline="Đóng gói 2 lớp túi zip sạch — Nhận áo trắng không dính bẩn",
+                    attacked_pain="Đóng gói & Bảo quản",
+                    visual_proof_idea="Chụp flat-lay áo gấp gọn trong túi zip khóa kéo + túi niêm phong chống rách của kho ở ảnh số 4.",
+                ),
+            ],
+            tiktok_video_hooks=[
+                MarketVideoHook(
+                    angle_tag="Đánh thẳng nỗi đau",
+                    hook_3s="Mua áo ghi cotton 250GSM mà nhận về mỏng như giấy, giặt 1 lần cổ áo đã giãn như khăn lau?",
+                    body_outline="Đặt áo trực tiếp lên cân tiểu ly ngay khung hình giây thứ 4, kéo mạnh thử độ đàn hồi bo cổ và soi cận mặt vải dưới ánh sáng tự nhiên ngoài trời.",
+                    target_pain="Chất lượng sản phẩm",
+                ),
+                MarketVideoHook(
+                    angle_tag="Gỡ nỗi lo chọn size",
+                    hook_3s="Đừng đặt đại size áo form boxy nếu bạn cao trên 1m70 kẻo giơ tay lên là hở bụng ngay!",
+                    body_outline="Cầm thước dây đo chiều dài thân áo thật trên mẫu 1m72 65kg mặc size L, so sánh dáng khi đứng thẳng và giơ tay để khách chốt đúng size ngay lần đầu.",
+                    target_pain="Kích cỡ / Form dáng",
+                ),
+                MarketVideoHook(
+                    angle_tag="Test thật không filter",
+                    hook_3s="Quay camera thường ngoài trời màu kem và trắng — không chỉnh màu để bạn tự chấm điểm trước khi chốt!",
+                    body_outline="Mở túi zip 2 lớp ngay trước ống kính, xoay áo 360 độ ngoài ánh nắng để thấy rõ màu thật, độ đứng form và quy cách bọc chống bẩn khi ship xa.",
+                    target_pain="Mô tả không đúng thực tế",
+                ),
+            ],
+            positioning_tip=(
+                "Định vị dòng áo 'Cotton 250GSM cân thật — bo cổ đứng form — có bảng số đo dài thân rõ ràng'. "
+                "Dùng ngay ảnh cân tiểu ly và video test giặt máy làm bằng chứng trực quan để bán đúng biên lợi nhuận thay vì phá giá."
+            ),
+        ),
+    )
+    return PublicShareResponse(
+        share_token=DEMO_PUBLIC_SHARE_SLUG,
+        kind="market",
+        is_demo=True,
+        shared_at="2026-12-20T09:00:00+00:00",
+        view_count=0,
+        market_report=demo_report,
+    )
+
+
+@app.get("/api/shares/session/{session_id}", response_model=ShareStatusResponse)
+def get_session_share_status(session_id: str, shop: CurrentShop) -> ShareStatusResponse:
+    status = get_public_share_status(
+        shop.id, "session", session_id.strip(), is_admin=(shop.role == "admin")
+    )
+    if status is None:
+        raise HTTPException(404, "Không tìm thấy báo cáo.")
+    return ShareStatusResponse(**status)
+
+
+@app.post("/api/shares/session/{session_id}", response_model=ShareStatusResponse)
+def enable_session_share(
+    session_id: str,
+    shop: CurrentShop,
+    inp: ShareToggleInput | None = None,
+) -> ShareStatusResponse:
+    status = create_public_share(
+        shop.id,
+        "session",
+        session_id.strip(),
+        regenerate=bool(inp and inp.regenerate),
+        is_admin=(shop.role == "admin"),
+    )
+    if status is None:
+        raise HTTPException(404, "Không tìm thấy báo cáo.")
+    return ShareStatusResponse(**status)
+
+
+@app.delete("/api/shares/session/{session_id}", response_model=ShareStatusResponse)
+def disable_session_share(session_id: str, shop: CurrentShop) -> ShareStatusResponse:
+    revoked = revoke_public_share(
+        shop.id, "session", session_id.strip(), is_admin=(shop.role == "admin")
+    )
+    if revoked is None:
+        raise HTTPException(404, "Không tìm thấy báo cáo.")
+    return ShareStatusResponse(shared=False, kind="session", target_id=session_id.strip())
+
+
+@app.get("/api/shares/market/{report_id}", response_model=ShareStatusResponse)
+def get_market_share_status(report_id: str, shop: CurrentShop) -> ShareStatusResponse:
+    status = get_public_share_status(
+        shop.id, "market", report_id.strip(), is_admin=(shop.role == "admin")
+    )
+    if status is None:
+        raise HTTPException(404, "Không tìm thấy báo cáo soi gộp đối thủ.")
+    return ShareStatusResponse(**status)
+
+
+@app.post("/api/shares/market/{report_id}", response_model=ShareStatusResponse)
+def enable_market_share(
+    report_id: str,
+    shop: CurrentShop,
+    inp: ShareToggleInput | None = None,
+) -> ShareStatusResponse:
+    status = create_public_share(
+        shop.id,
+        "market",
+        report_id.strip(),
+        regenerate=bool(inp and inp.regenerate),
+        is_admin=(shop.role == "admin"),
+    )
+    if status is None:
+        raise HTTPException(404, "Không tìm thấy báo cáo soi gộp đối thủ.")
+    return ShareStatusResponse(**status)
+
+
+@app.delete("/api/shares/market/{report_id}", response_model=ShareStatusResponse)
+def disable_market_share(report_id: str, shop: CurrentShop) -> ShareStatusResponse:
+    revoked = revoke_public_share(
+        shop.id, "market", report_id.strip(), is_admin=(shop.role == "admin")
+    )
+    if revoked is None:
+        raise HTTPException(404, "Không tìm thấy báo cáo soi gộp đối thủ.")
+    return ShareStatusResponse(shared=False, kind="market", target_id=report_id.strip())
+
+
+@app.get("/api/public/demo", response_model=PublicShareResponse)
+def get_public_demo_report() -> PublicShareResponse:
+    return _build_demo_public_market_share()
+
+
+@app.get("/api/public/share/{token}", response_model=PublicShareResponse)
+def get_public_shared_report(token: str) -> PublicShareResponse:
+    clean = token.strip()
+    if clean in (DEMO_PUBLIC_SHARE_SLUG, "demo"):
+        return _build_demo_public_market_share()
+    if not _SHARE_TOKEN_RE.fullmatch(clean):
+        raise HTTPException(404, "Liên kết báo cáo công khai không tồn tại hoặc đã bị thu hồi.")
+    record = read_public_share_record(clean)
+    if record is None:
+        raise HTTPException(404, "Liên kết báo cáo công khai không tồn tại hoặc đã bị thu hồi.")
+    if record["kind"] == "session":
+        return PublicShareResponse(
+            share_token=record["share_token"],
+            kind="session",
+            is_demo=False,
+            shared_at=record["shared_at"],
+            view_count=record["view_count"],
+            session_report=_sanitize_public_session(record["payload_json"]),
+        )
+    return PublicShareResponse(
+        share_token=record["share_token"],
+        kind="market",
+        is_demo=False,
+        shared_at=record["shared_at"],
+        view_count=record["view_count"],
+        market_report=_sanitize_public_market(record["payload_json"]),
+    )

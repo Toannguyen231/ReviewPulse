@@ -278,6 +278,8 @@ class Shop(BaseModel):
     role: Literal["user", "admin"] = "user"
     plan: Literal["free", "pro", "business"] = "free"
     plan_expires_at: int = 0
+    credit_balance: int = 0
+    credit_expires_at: int = 0
 
 
 class AuthSession(Shop):
@@ -310,6 +312,8 @@ def _issue_token_for_user(
         raw_plan if raw_plan in ("free", "pro", "business") else "free"  # type: ignore[assignment]
     )
     plan_expires_at = int(user.get("plan_expires_at") or 0)
+    credit_balance = int(user.get("credit_balance") or 0)
+    credit_expires_at = int(user.get("credit_expires_at") or 0)
 
     now = int(time.time())
     expires_at = now + (7 * 86400 if extension and remember_device else TOKEN_LIFETIME)
@@ -348,6 +352,8 @@ def _issue_token_for_user(
             role=role,
             plan=plan,
             plan_expires_at=plan_expires_at,
+            credit_balance=credit_balance,
+            credit_expires_at=credit_expires_at,
         ),
     )
 
@@ -399,6 +405,8 @@ def current_shop(
         role="admin" if owner else "user",
         plan=user["plan"],
         plan_expires_at=int(user.get("plan_expires_at") or 0),
+        credit_balance=int(user.get("credit_balance") or 0),
+        credit_expires_at=int(user.get("credit_expires_at") or 0),
         jti=claims["jti"],
     )
 
@@ -692,6 +700,8 @@ def me(shop: CurrentShop) -> Shop:
         role=shop.role,
         plan=shop.plan,
         plan_expires_at=shop.plan_expires_at,
+        credit_balance=shop.credit_balance,
+        credit_expires_at=shop.credit_expires_at,
     )
 
 

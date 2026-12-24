@@ -6,6 +6,7 @@ import {
   BarChart3,
   CheckCircle2,
   ClipboardList,
+  Coins,
   Copy,
   CreditCard,
   Download,
@@ -77,8 +78,16 @@ import type {
   PlanId,
   PromoCodeItem,
   PromoKind,
+  PromoTarget,
 } from '../types';
-import { currency, errorText, localTime, orderState, planName } from '../utils/billing';
+import {
+  currency,
+  errorText,
+  localTime,
+  orderState,
+  orderSummaryLabel,
+  planName,
+} from '../utils/billing';
 import { resolveVietQrBank } from '../utils/vietqr';
 import { useUiFeedback } from './UiFeedback';
 
@@ -191,6 +200,9 @@ function ExecutiveOverview({
           <p className="mt-1.5 text-xs leading-5 text-slate-600">
             Trả phí: <strong className="text-slate-900">{data.active_paid_users}</strong> ({conversionPct}%) ·{' '}
             {data.pro_users} Pro / {data.business_users} Business
+            {(data.credit_pack_users ?? 0) > 0
+              ? ` · ${data.credit_pack_users} ví lượt lẻ`
+              : ''}
           </p>
         </button>
 
@@ -205,6 +217,9 @@ function ExecutiveOverview({
           <p className="mt-1.5 text-xs leading-5 text-slate-600">
             MRR: <strong className="font-mono-num text-slate-900">{currency(data.estimated_mrr_vnd)}</strong>/tháng
             {arpuVnd > 0 ? ` · ARPU ${currency(arpuVnd)}` : ''}
+            {(data.credit_pack_revenue_vnd ?? 0) > 0
+              ? ` · Gói Lẻ ${currency(data.credit_pack_revenue_vnd ?? 0)}`
+              : ''}
           </p>
         </div>
 
@@ -397,6 +412,8 @@ function ReconcileOrder({
   const [amount, setAmount] = useState(String(order.amount_vnd));
   const [note, setNote] = useState('');
   const mismatch = !!amount && Number(amount) !== order.amount_vnd;
+  const isCreditPack = order.target_plan === 'credit_pack';
+  const summaryLabel = orderSummaryLabel(order);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -404,12 +421,12 @@ function ReconcileOrder({
       if (mismatch || !amount || !reference.trim()) return;
       const accepted = await confirm({
         tone: 'success',
-        title: `Duyệt & Kích hoạt đơn ${order.order_code}`,
+        title: `Duyệt & ${isCreditPack ? 'Cộng lượt lẻ' : 'Kích hoạt'} đơn ${order.order_code}`,
         description:
           'Hãy chắc chắn số tiền đã thực sự ghi có trên sao kê ngân hàng của bạn trước khi xác nhận.',
         details: [
           { label: 'Tài khoản shop', value: order.user_email },
-          { label: 'Gói nâng cấp', value: `${planName[order.target_plan]} · ${order.months} tháng` },
+          { label: isCreditPack ? 'Gói mua lẻ' : 'Gói nâng cấp', value: summaryLabel },
           { label: 'Mã giao dịch sao kê', value: reference.trim(), mono: true },
           {
             label: 'Số tiền thực nhận',
@@ -418,7 +435,9 @@ function ReconcileOrder({
             highlight: true,
           },
         ],
-        confirmLabel: 'Xác nhận tiền về & Kích hoạt gói',
+        confirmLabel: isCreditPack
+          ? 'Xác nhận tiền về & Cộng lượt lẻ'
+          : 'Xác nhận tiền về & Kích hoạt gói',
         cancelLabel: 'Kiểm tra lại',
       });
       if (!accepted) return;
@@ -429,7 +448,9 @@ function ReconcileOrder({
             confirmed_amount_vnd: Number(amount),
             transaction_ref: reference.trim(),
           }),
-        `Đã đối soát và kích hoạt đơn ${order.order_code}.`,
+        isCreditPack
+          ? `Đã đối soát và cộng lượt mua lẻ cho đơn ${order.order_code}.`
+          : `Đã đối soát và kích hoạt đơn ${order.order_code}.`,
       );
     } else {
       if (!note.trim()) return;
@@ -464,7 +485,7 @@ function ReconcileOrder({
         </button>
       </div>
       <p className="text-sm font-semibold">
-        {planName[order.target_plan]} · {order.months} tháng · {currency(order.amount_vnd)}
+        {summaryLabel} · {currency(order.amount_vnd)}
         {order.promo_code ? ` (đã áp mã ${order.promo_code}, giảm ${currency(order.discount_vnd ?? 0)})` : ''}
       </p>
       <p className="break-words text-xs text-slate-600">
@@ -547,7 +568,11 @@ function ReconcileOrder({
             : !note.trim()
         }
       >
-        {action === 'approve' ? 'Duyệt và kích hoạt gói' : 'Xác nhận từ chối'}
+        {action === 'approve'
+          ? isCreditPack
+            ? 'Duyệt và cộng lượt lẻ'
+            : 'Duyệt và kích hoạt gói'
+          : 'Xác nhận từ chối'}
       </button>
     </form>
   );
@@ -627,9 +652,7 @@ function OrdersPanel({
               </p>
             </div>
             <div className="text-xs sm:text-sm">
-              <span className="font-medium">
-                {planName[o.target_plan]} · {o.months} tháng
-              </span>
+              <span className="font-medium">{orderSummaryLabel(o)}</span>
               {o.promo_code && (
                 <span className="ml-2 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800">
                   {o.promo_code}
@@ -811,7 +834,7 @@ function ShopDetailPanel({
                   <li key={ord.order_code} className="flex flex-wrap items-center justify-between gap-2 py-2">
                     <div className="min-w-0">
                       <p className="font-mono-num font-semibold text-slate-900">
-                        {ord.order_code} · {planName[ord.target_plan]} ({ord.months} tháng)
+                        {ord.order_code} · {orderSummaryLabel(ord)}
                       </p>
                       <p className="text-[11px] text-slate-500">
                         {localTime(ord.created_at)}
@@ -847,11 +870,41 @@ function ShopActions({
   onMutated: () => void;
 }) {
   const { confirm, toast } = useUiFeedback();
-  const [mode, setMode] = useState<'none' | 'detail' | 'plan' | 'note' | 'password'>('none');
+  const [mode, setMode] = useState<'none' | 'detail' | 'plan' | 'credits' | 'note' | 'password'>('none');
   const [plan, setPlan] = useState<PlanId>(user.plan);
   const [days, setDays] = useState('30');
+  const [creditsAmount, setCreditsAmount] = useState('30');
+  const [creditDays, setCreditDays] = useState('180');
   const [note, setNote] = useState(user.admin_note ?? '');
   const [newPassword, setNewPassword] = useState('');
+
+  async function grantCredits(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const qty = Number(creditsAmount);
+    const validDays = Number(creditDays) || 180;
+    if (!Number.isInteger(qty) || qty < 1 || qty > 10000) return;
+    const accepted = await confirm({
+      tone: 'primary',
+      title: `Cộng ${qty} lượt mua lẻ cho ${user.email}`,
+      description:
+        'Lượt mua lẻ được cộng trực tiếp vào ví lượt của shop (dùng sau khi hết lượt ngày). Thao tác này không cộng vào doanh thu tiền mặt.',
+      details: [
+        { label: 'Tài khoản shop', value: user.email },
+        { label: 'Số lượt hiện có', value: `${user.credit_balance ?? 0} lượt`, mono: true },
+        { label: 'Số lượt cộng thêm', value: `+${qty} lượt (HSD ${validDays} ngày)`, mono: true, highlight: true },
+      ],
+      confirmLabel: 'Xác nhận cộng lượt',
+      cancelLabel: 'Hủy',
+    });
+    if (!accepted) return;
+    void save(
+      async () => {
+        await adminUpdateUser(user.id, { add_credits: qty, credit_days: validDays });
+        setMode('none');
+      },
+      `Đã cộng +${qty} lượt mua lẻ (HSD ${validDays} ngày) cho ${user.email}.`,
+    );
+  }
 
   async function changePlan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -923,6 +976,14 @@ function ShopActions({
           onClick={() => setMode(mode === 'plan' ? 'none' : 'plan')}
         >
           {mode === 'plan' ? 'Đóng' : 'Cấp gói VIP'}
+        </button>
+        <button
+          type="button"
+          className={mode === 'credits' ? primary : secondary}
+          onClick={() => setMode(mode === 'credits' ? 'none' : 'credits')}
+        >
+          <Coins size={14} aria-hidden="true" />
+          {mode === 'credits' ? 'Đóng' : 'Cộng lượt lẻ'}
         </button>
         <button
           type="button"
@@ -1107,6 +1168,56 @@ function ShopActions({
           </button>
           <p className="w-full text-xs leading-5 text-slate-700">
             Cấp trực tiếp dùng cho quà tặng/hỗ trợ và không cộng vào doanh thu tiền mặt. Với đơn đã chuyển khoản, hãy dùng tab Đối soát đơn.
+          </p>
+        </form>
+      )}
+
+      {mode === 'credits' && (
+        <form
+          onSubmit={grantCredits}
+          className="flex w-full flex-wrap items-end gap-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs"
+        >
+          <label className="font-semibold text-slate-800">
+            Số lượt cộng thêm
+            <input
+              type="number"
+              min={1}
+              max={10000}
+              required
+              value={creditsAmount}
+              onChange={(e) => setCreditsAmount(e.target.value)}
+              className={`${input} font-mono-num`}
+            />
+          </label>
+          <label className="font-semibold text-slate-800">
+            Hạn sử dụng (ngày)
+            <input
+              type="number"
+              min={1}
+              max={3650}
+              required
+              value={creditDays}
+              onChange={(e) => setCreditDays(e.target.value)}
+              className={`${input} font-mono-num`}
+            />
+          </label>
+          <div className="flex flex-wrap gap-1.5">
+            {[10, 30, 50, 100].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setCreditsAmount(String(preset))}
+                className={secondary}
+              >
+                +{preset} lượt
+              </button>
+            ))}
+          </div>
+          <button className={primary} type="submit">
+            <Coins size={14} aria-hidden="true" /> Xác nhận cộng lượt
+          </button>
+          <p className="w-full text-xs leading-5 text-slate-700">
+            Cộng trực tiếp cho mục đích CSKH / quà tặng. Nếu shop đã chuyển khoản mua Gói Lẻ 99k, hãy duyệt đơn ở tab Đối soát đơn để ghi nhận doanh thu.
           </p>
         </form>
       )}
@@ -1473,6 +1584,13 @@ function ShopListPanel({
                 {u.plan_expires_at > 0 && (
                   <span className="text-slate-600">Hết hạn: {localTime(u.plan_expires_at)}</span>
                 )}
+                {(u.credit_balance ?? 0) > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                    <Coins size={12} aria-hidden="true" />
+                    <span className="font-mono-num">{u.credit_balance}</span> lượt lẻ
+                    {u.credit_expires_at ? ` · HSD ${localTime(u.credit_expires_at)}` : ''}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-600">
                 Đăng ký: {localTime(u.created_at)} ·{' '}
@@ -1499,8 +1617,9 @@ function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveActi
   const { toast } = useUiFeedback();
   const [code, setCode] = useState('');
   const [kind, setKind] = useState<PromoKind>('gift_plan');
-  const [targetPlan, setTargetPlan] = useState<'pro' | 'business' | 'any'>('pro');
+  const [targetPlan, setTargetPlan] = useState<PromoTarget>('pro');
   const [durationDays, setDurationDays] = useState('7');
+  const [creditAmount, setCreditAmount] = useState('30');
   const [discountPct, setDiscountPct] = useState('20');
   const [maxUses, setMaxUses] = useState('50');
   const [validDays, setValidDays] = useState('30');
@@ -1508,7 +1627,7 @@ function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveActi
   const [copiedCode, setCopiedCode] = useState('');
 
   function generateRandomCode() {
-    const prefix = kind === 'gift_plan' ? 'VIP' : 'SALE';
+    const prefix = kind === 'gift_credits' ? 'LUOT' : kind === 'gift_plan' ? 'VIP' : 'SALE';
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let suffix = '';
     for (let i = 0; i < 6; i++) {
@@ -1521,14 +1640,20 @@ function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveActi
     event.preventDefault();
     const cleaned = code.trim().toUpperCase();
     if (cleaned.length < 3) return;
-    const finalPlan = kind === 'gift_plan' && targetPlan === 'any' ? 'pro' : targetPlan;
+    const finalPlan: PromoTarget =
+      kind === 'gift_credits'
+        ? 'credit_pack'
+        : kind === 'gift_plan' && (targetPlan === 'any' || targetPlan === 'credit_pack')
+          ? 'pro'
+          : targetPlan;
     void save(
       async () => {
         await adminCreatePromo({
           code: cleaned,
           kind,
           target_plan: finalPlan,
-          duration_days: Number(durationDays) || 7,
+          duration_days: Number(durationDays) || (kind === 'gift_credits' ? 180 : 7),
+          credit_amount: kind === 'gift_credits' ? Number(creditAmount) || 30 : 0,
           discount_pct: kind === 'discount_pct' ? Number(discountPct) || 20 : 0,
           max_uses: Number(maxUses) || 50,
           valid_days: Number(validDays) || 0,
@@ -1541,11 +1666,19 @@ function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveActi
     );
   }
 
+  function promoTargetLabel(target: PromoTarget): string {
+    if (target === 'credit_pack') return 'Gói Lẻ 30 lượt';
+    if (target === 'any') return 'Mọi gói (Lẻ / Pro / Business)';
+    return target.toUpperCase();
+  }
+
   async function copyInviteMessage(p: PromoCodeItem) {
     const benefit =
-      p.kind === 'gift_plan'
-        ? `tặng ngay ${p.duration_days} ngày trải nghiệm gói ${p.target_plan.toUpperCase()} miễn phí`
-        : `giảm ngay ${p.discount_pct}% khi nâng cấp gói ${p.target_plan === 'any' ? 'PRO / BUSINESS' : p.target_plan.toUpperCase()}`;
+      p.kind === 'gift_credits'
+        ? `tặng ngay ${p.credit_amount ?? 30} lượt mua lẻ (HSD ${p.duration_days} ngày) miễn phí`
+        : p.kind === 'gift_plan'
+          ? `tặng ngay ${p.duration_days} ngày trải nghiệm gói ${p.target_plan.toUpperCase()} miễn phí`
+          : `giảm ngay ${p.discount_pct}% khi thanh toán ${promoTargetLabel(p.target_plan)}`;
     const text = `Tặng shop mã ưu đãi ReviewPulse VN: ${p.code} (${benefit} - giới hạn ${p.max_uses} shop đầu tiên). Đăng nhập và nhập mã tại mục "Gói & thanh toán" để kích hoạt ngay!`;
     try {
       await navigator.clipboard.writeText(text);
@@ -1562,9 +1695,9 @@ function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveActi
       <form onSubmit={handleCreate} className={`${card} space-y-4 text-xs sm:text-sm`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="font-bold text-slate-900">Tạo Giftcode kích hoạt gói hoặc Voucher giảm giá</h2>
+            <h2 className="font-bold text-slate-900">Tạo Giftcode tặng gói / tặng lượt lẻ hoặc Voucher giảm giá</h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Dùng để phát mã dùng thử 7 ngày trong hội nhóm Seller Shopee/TikTok hoặc chạy chiến dịch ưu đãi ra mắt. Mỗi shop chỉ dùng được 1 lần/mã.
+              Dùng để phát mã tặng lượt mua lẻ (Credit Pack), tặng ngày Pro/Business hoặc voucher giảm % khi chuyển khoản VietQR. Mỗi shop chỉ dùng được 1 lần/mã.
             </p>
           </div>
           <button type="button" onClick={generateRandomCode} className={secondary}>
@@ -1582,7 +1715,7 @@ function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveActi
               maxLength={32}
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))}
-              placeholder="VD: SHOPEE7"
+              placeholder={kind === 'gift_credits' ? 'VD: TANG10LUOT' : 'VD: SHOPEE7'}
               className={`${input} font-mono-num uppercase`}
             />
           </label>
@@ -1594,54 +1727,97 @@ function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveActi
               onChange={(e) => {
                 const next = e.target.value as PromoKind;
                 setKind(next);
-                if (next === 'gift_plan' && targetPlan === 'any') setTargetPlan('pro');
+                if (next === 'gift_credits') {
+                  setTargetPlan('credit_pack');
+                  setDurationDays('180');
+                } else if (next === 'gift_plan') {
+                  if (targetPlan === 'any' || targetPlan === 'credit_pack') setTargetPlan('pro');
+                  if (durationDays === '180') setDurationDays('7');
+                }
               }}
               className={input}
             >
-              <option value="gift_plan">Giftcode tặng ngày dùng gói miễn phí</option>
+              <option value="gift_credits">Giftcode tặng lượt mua lẻ (Credit Pack)</option>
+              <option value="gift_plan">Giftcode tặng ngày dùng gói Pro / Business</option>
               <option value="discount_pct">Voucher giảm giá % khi chuyển khoản</option>
             </select>
           </label>
 
-          <label className="font-semibold text-slate-700">
-            Áp dụng cho gói
-            <select
-              value={targetPlan}
-              onChange={(e) => setTargetPlan(e.target.value as 'pro' | 'business' | 'any')}
-              className={input}
-            >
-              <option value="pro">Gói Pro</option>
-              <option value="business">Gói Business</option>
-              {kind === 'discount_pct' && <option value="any">Cả Pro & Business</option>}
-            </select>
-          </label>
-
-          {kind === 'gift_plan' ? (
-            <label className="font-semibold text-slate-700">
-              Số ngày tặng miễn phí
-              <input
-                type="number"
-                required
-                min={1}
-                max={365}
-                value={durationDays}
-                onChange={(e) => setDurationDays(e.target.value)}
-                className={input}
-              />
-            </label>
+          {kind === 'gift_credits' ? (
+            <>
+              <label className="font-semibold text-slate-700">
+                Số lượt lẻ tặng thêm
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={1000}
+                  value={creditAmount}
+                  onChange={(e) => setCreditAmount(e.target.value)}
+                  className={`${input} font-mono-num`}
+                />
+              </label>
+              <label className="font-semibold text-slate-700">
+                Hạn sử dụng lượt (ngày)
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={365}
+                  value={durationDays}
+                  onChange={(e) => setDurationDays(e.target.value)}
+                  className={`${input} font-mono-num`}
+                />
+              </label>
+            </>
           ) : (
-            <label className="font-semibold text-slate-700">
-              Mức giảm giá (5% – 90%)
-              <input
-                type="number"
-                required
-                min={5}
-                max={90}
-                value={discountPct}
-                onChange={(e) => setDiscountPct(e.target.value)}
-                className={input}
-              />
-            </label>
+            <>
+              <label className="font-semibold text-slate-700">
+                Áp dụng cho gói
+                <select
+                  value={targetPlan}
+                  onChange={(e) => setTargetPlan(e.target.value as PromoTarget)}
+                  className={input}
+                >
+                  <option value="pro">Gói Pro</option>
+                  <option value="business">Gói Business</option>
+                  {kind === 'discount_pct' && (
+                    <>
+                      <option value="credit_pack">Gói Lẻ 30 lượt</option>
+                      <option value="any">Tất cả gói (Lẻ · Pro · Business)</option>
+                    </>
+                  )}
+                </select>
+              </label>
+
+              {kind === 'gift_plan' ? (
+                <label className="font-semibold text-slate-700">
+                  Số ngày tặng miễn phí
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={365}
+                    value={durationDays}
+                    onChange={(e) => setDurationDays(e.target.value)}
+                    className={input}
+                  />
+                </label>
+              ) : (
+                <label className="font-semibold text-slate-700">
+                  Mức giảm giá (5% – 90%)
+                  <input
+                    type="number"
+                    required
+                    min={5}
+                    max={90}
+                    value={discountPct}
+                    onChange={(e) => setDiscountPct(e.target.value)}
+                    className={input}
+                  />
+                </label>
+              )}
+            </>
           )}
         </div>
 
@@ -1718,10 +1894,18 @@ function PromosPanel({ promos, save }: { promos: PromoCodeItem[]; save: SaveActi
                       >
                         {live ? 'Đang hoạt động' : expired ? 'Hết hạn' : exhausted ? 'Hết lượt' : 'Đã tạm khóa'}
                       </span>
-                      <span className="rounded bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-800">
-                        {p.kind === 'gift_plan'
-                          ? `Tặng ${p.duration_days} ngày ${p.target_plan.toUpperCase()}`
-                          : `Giảm ${p.discount_pct}% (${p.target_plan === 'any' ? 'Mọi gói' : p.target_plan.toUpperCase()})`}
+                      <span
+                        className={`rounded px-2 py-0.5 text-xs font-semibold ${
+                          p.kind === 'gift_credits'
+                            ? 'bg-amber-50 text-amber-900'
+                            : 'bg-blue-50 text-blue-800'
+                        }`}
+                      >
+                        {p.kind === 'gift_credits'
+                          ? `Tặng ${p.credit_amount ?? 30} lượt lẻ (HSD ${p.duration_days} ngày)`
+                          : p.kind === 'gift_plan'
+                            ? `Tặng ${p.duration_days} ngày ${p.target_plan.toUpperCase()}`
+                            : `Giảm ${p.discount_pct}% (${promoTargetLabel(p.target_plan)})`}
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-slate-600">
@@ -1969,14 +2153,16 @@ function PaymentSettings({
   const [recipient, setRecipient] = useState(initial.account_name);
   const [pro, setPro] = useState(String(initial.pro_price_vnd));
   const [business, setBusiness] = useState(String(initial.business_price_vnd));
+  const [creditPack, setCreditPack] = useState(String(initial.credit_pack_price_vnd || 99000));
   const [enabled, setEnabled] = useState(initial.payments_enabled);
   const requireRecipient = !!(enabled || number.trim() || recipient.trim());
   const recipientInvalid =
     requireRecipient && !/^[\p{L}\p{N} ./&()'\-]{3,80}$/u.test(recipient.trim());
+  const creditPackInvalid = Number(creditPack) < 10000 || Number(creditPack) > 50000000;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (recipientInvalid || Number(business) <= Number(pro)) return;
+    if (recipientInvalid || creditPackInvalid || Number(business) <= Number(pro)) return;
     const accepted = await confirm({
       tone: enabled ? 'primary' : 'warning',
       title: enabled ? 'Xác nhận mở cổng nhận chuyển khoản' : 'Lưu bảng giá & Tạm dừng nhận đơn',
@@ -1990,6 +2176,7 @@ function PaymentSettings({
               { label: 'Chủ tài khoản', value: recipient.trim() },
             ]
           : []),
+        { label: 'Gói Lẻ 30 lượt (180 ngày)', value: currency(Number(creditPack)), mono: true },
         { label: 'Giá gói Pro (30 ngày)', value: currency(Number(pro)), mono: true },
         { label: 'Giá gói Business (30 ngày)', value: currency(Number(business)), mono: true },
       ],
@@ -2006,6 +2193,7 @@ function PaymentSettings({
           account_name: recipient.trim(),
           pro_price_vnd: Number(pro),
           business_price_vnd: Number(business),
+          credit_pack_price_vnd: Number(creditPack),
         }),
       'Đã lưu thông tin nhận tiền và bảng giá.',
     );
@@ -2082,12 +2270,24 @@ function PaymentSettings({
         </p>
       )}
       <div>
-        <h2 className="font-bold text-slate-900">Bảng giá niêm yết mỗi 30 ngày</h2>
+        <h2 className="font-bold text-slate-900">Bảng giá niêm yết (Gói Lẻ 30 lượt & Thuê bao 30 ngày)</h2>
         <p className="mt-1 text-xs text-slate-600">
           Giá mới chỉ áp dụng cho các đơn tạo sau thời điểm lưu.
         </p>
       </div>
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-3">
+        <label className="font-semibold text-slate-700">
+          Gói Lẻ 30 lượt (VNĐ / 180 ngày)
+          <input
+            type="number"
+            required
+            min={10000}
+            max={50000000}
+            className={`${input} font-mono-num`}
+            value={creditPack}
+            onChange={(e) => setCreditPack(e.target.value)}
+          />
+        </label>
         <label className="font-semibold text-slate-700">
           Gói Pro (VNĐ / 30 ngày)
           <input
@@ -2131,7 +2331,7 @@ function PaymentSettings({
         <button
           type="submit"
           className={primary}
-          disabled={recipientInvalid || Number(business) <= Number(pro)}
+          disabled={recipientInvalid || creditPackInvalid || Number(business) <= Number(pro)}
         >
           <Save size={15} aria-hidden="true" /> Lưu cấu hình thanh toán
         </button>

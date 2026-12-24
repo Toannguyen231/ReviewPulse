@@ -473,6 +473,7 @@ class MarketPlaybookLLMOutput(BaseModel):
 
 
 class MarketAnalyzeResponse(BaseModel):
+    report_id: str = ""
     mode: Literal["gemini_live", "demo_mock"]
     mode_note: str = ""
     model_name: str
@@ -487,6 +488,108 @@ class MarketAnalyzeResponse(BaseModel):
     market_pains: list[MarketPainRow]
     market_praises: list[MarketPraiseRow]
     playbook: MarketPlaybookLLMOutput
+
+
+# --- Public Read-Only Share Links (/share/<token>) ---
+
+PublicShareKind = Literal["session", "market"]
+
+
+class ShareToggleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    regenerate: bool = False
+
+
+class ShareStatusResponse(BaseModel):
+    shared: bool
+    kind: PublicShareKind
+    target_id: str
+    share_token: str = ""
+    share_path: str = ""
+    view_count: int = 0
+    created_at: str = ""
+
+
+class PublicReviewItem(BaseModel):
+    rating: int | None = None
+    created_at: str = ""
+    variant: str = ""
+    comment: str
+    sentiment: SentimentKey
+    categories: list[str]
+    key_quote: str
+    summary_point: str = ""
+
+
+class PublicSessionReport(BaseModel):
+    product_title: str
+    source_url: str = ""
+    marketplace_rating: float | None = None
+    marketplace_rating_count: str = ""
+    rating_counts: dict[str, int] = Field(default_factory=dict)
+    mode: Literal["gemini_live", "demo_mock"]
+    kpis: KpiSummary
+    pain_points: list[CategoryStat]
+    praise_points: list[CategoryStat]
+    sentiments: list[SentimentStat]
+    action_report: ActionReportOutput
+    reviews: list[PublicReviewItem]
+    trends: TrendAnalysis = Field(default_factory=TrendAnalysis)
+
+
+class PublicMarketCompetitor(BaseModel):
+    key: str
+    product_title: str
+    source_url: str = ""
+    total_reviews: int
+    valid_reviews: int
+    negative_pct: float
+    health_score: int
+    top_pain_point: str
+    top_pain_point_pct: float
+
+
+class PublicMarketCategoryCell(BaseModel):
+    key: str
+    product_title: str
+    count: int
+    percentage: float
+
+
+class PublicMarketPainRow(BaseModel):
+    category: str
+    affected_competitors: int
+    total_competitors: int
+    total_mentions: int
+    market_pct: float
+    max_competitor_pct: float
+    quotes: list[str]
+    per_competitor: list[PublicMarketCategoryCell]
+
+
+class PublicMarketReport(BaseModel):
+    niche_name: str
+    target_channel: Literal["Shopee", "TikTok Shop", "Cả hai sàn"]
+    competitor_count: int
+    total_reviews: int
+    total_valid_reviews: int
+    total_spam_filtered: int
+    avg_negative_pct: float
+    competitors: list[PublicMarketCompetitor]
+    market_pains: list[PublicMarketPainRow]
+    market_praises: list[MarketPraiseRow]
+    playbook: MarketPlaybookLLMOutput
+
+
+class PublicShareResponse(BaseModel):
+    share_token: str
+    kind: PublicShareKind
+    is_demo: bool = False
+    shared_at: str
+    view_count: int = 0
+    session_report: PublicSessionReport | None = None
+    market_report: PublicMarketReport | None = None
 
 
 # --- Shop alert settings and logs ---
@@ -687,6 +790,7 @@ class AssistantChatResponse(BaseModel):
 # --- Shop subscriptions and owner operations ---
 
 PlanId = Literal["free", "pro", "business"]
+OrderTarget = Literal["pro", "business", "credit_pack"]
 UserRole = Literal["user", "admin"]
 OrderStatus = Literal["pending", "approved", "rejected"]
 
@@ -702,6 +806,7 @@ class BillingSettingsInput(BillingInput):
     account_name: str = Field(max_length=80)
     pro_price_vnd: int = Field(ge=10000, le=50_000_000)
     business_price_vnd: int = Field(ge=10000, le=100_000_000)
+    credit_pack_price_vnd: int = Field(default=99000, ge=10000, le=50_000_000)
 
     @model_validator(mode="after")
     def validate_prices_and_recipient(self) -> "BillingSettingsInput":
@@ -720,9 +825,10 @@ class BillingOrderItem(BaseModel):
     order_code: str
     user_id: str
     user_email: str
-    target_plan: Literal["pro", "business"]
+    target_plan: OrderTarget
     amount_vnd: int
     months: int
+    credits_granted: int = 0
     status: OrderStatus
     created_at: str
     processed_at: str = ""
@@ -739,7 +845,7 @@ class AdminOrderItem(BillingOrderItem):
 
 
 class CreateBillingOrderInput(BillingInput):
-    target_plan: Literal["pro", "business"]
+    target_plan: OrderTarget
     months: int = Field(default=1, ge=1, le=12)
     expected_amount_vnd: int = Field(gt=0, le=1_200_000_000)
     promo_code: str = Field(default="", max_length=32, pattern=r"^([A-Za-z0-9_-]{3,32})?$")
@@ -753,6 +859,8 @@ class CreateBillingOrderInput(BillingInput):
 class BillingOverviewResponse(BaseModel):
     current_plan: PlanId
     plan_expires_at: int
+    credit_balance: int = 0
+    credit_expires_at: int = 0
     payments_enabled: bool
     checkout_available: bool
     bank_id: str
@@ -760,6 +868,9 @@ class BillingOverviewResponse(BaseModel):
     account_name: str
     pro_price_vnd: int
     business_price_vnd: int
+    credit_pack_price_vnd: int = 99000
+    credit_pack_credits: int = 30
+    credit_pack_days: int = 180
     plans: dict[PlanId, dict[str, int]]
     term_days: int
     orders: list[BillingOrderItem]
@@ -778,6 +889,8 @@ class AdminOverviewResponse(BaseModel):
     active_paid_users: int
     pro_users: int
     business_users: int
+    credit_pack_users: int = 0
+    credit_pack_revenue_vnd: int = 0
     pending_orders: int
     pending_amount_vnd: int = 0
     approved_revenue_vnd: int
@@ -801,6 +914,8 @@ class AdminUserItem(BaseModel):
     role: UserRole
     plan: PlanId
     plan_expires_at: int
+    credit_balance: int = 0
+    credit_expires_at: int = 0
     is_active: bool
     created_at: str
     report_count: int
@@ -845,6 +960,8 @@ class AdminUserDetailResponse(BaseModel):
 class AdminUpdateUserInput(BillingInput):
     plan: PlanId | None = None
     duration_days: int = Field(default=30, ge=1, le=3650)
+    add_credits: int | None = Field(default=None, ge=-10_000, le=10_000)
+    credit_days: int = Field(default=180, ge=1, le=3650)
     is_active: bool | None = None
     reset_daily_quota: bool = False
     admin_note: str | None = Field(default=None, max_length=300)
@@ -853,6 +970,7 @@ class AdminUpdateUserInput(BillingInput):
     def nonempty_update(self) -> "AdminUpdateUserInput":
         if (
             self.plan is None
+            and (self.add_credits is None or self.add_credits == 0)
             and self.is_active is None
             and not self.reset_daily_quota
             and self.admin_note is None
@@ -887,15 +1005,17 @@ class AdminAuditItem(BaseModel):
     detail: str
 
 
-PromoKind = Literal["gift_plan", "discount_pct"]
+PromoKind = Literal["gift_plan", "gift_credits", "discount_pct"]
+PromoTarget = Literal["pro", "business", "credit_pack", "any"]
 BannerTone = Literal["info", "promo", "warning"]
 
 
 class PromoCodeCreateInput(BillingInput):
     code: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_-]{3,32}$")
     kind: PromoKind
-    target_plan: Literal["pro", "business", "any"] = "pro"
+    target_plan: PromoTarget = "pro"
     duration_days: int = Field(default=7, ge=1, le=365)
+    credit_amount: int = Field(default=0, ge=0, le=10_000)
     discount_pct: int = Field(default=0, ge=0, le=90)
     max_uses: int = Field(default=50, ge=1, le=100_000)
     valid_days: int = Field(default=30, ge=0, le=3650)
@@ -908,9 +1028,16 @@ class PromoCodeCreateInput(BillingInput):
             if self.target_plan not in ("pro", "business"):
                 raise ValueError("Giftcode kích hoạt gói cần chọn gói Pro hoặc Business.")
             self.discount_pct = 0
+            self.credit_amount = 0
+        elif self.kind == "gift_credits":
+            if not 1 <= self.credit_amount <= 10_000:
+                raise ValueError("Giftcode cộng lượt cần số lượt từ 1 đến 10.000.")
+            self.target_plan = "credit_pack"
+            self.discount_pct = 0
         else:
             if not 5 <= self.discount_pct <= 90:
                 raise ValueError("Mã giảm giá cần mức giảm từ 5% đến 90%.")
+            self.credit_amount = 0
         return self
 
 
@@ -921,8 +1048,9 @@ class PromoCodeToggleInput(BillingInput):
 class PromoCodeItem(BaseModel):
     code: str
     kind: PromoKind
-    target_plan: Literal["pro", "business", "any"]
+    target_plan: PromoTarget
     duration_days: int
+    credit_amount: int = 0
     discount_pct: int
     max_uses: int
     used_count: int
@@ -944,17 +1072,22 @@ class RedeemCodeInput(BillingInput):
 class PromoPreviewResponse(BaseModel):
     code: str
     kind: PromoKind
-    target_plan: Literal["pro", "business", "any"]
+    target_plan: PromoTarget
     duration_days: int
+    credit_amount: int = 0
     discount_pct: int
     description: str
 
 
 class RedeemCodeResponse(BaseModel):
     code: str
-    activated_plan: Literal["pro", "business"]
-    duration_days: int
-    plan_expires_at: int
+    kind: Literal["gift_plan", "gift_credits"] = "gift_plan"
+    activated_plan: Literal["free", "pro", "business"] = "free"
+    duration_days: int = 0
+    plan_expires_at: int = 0
+    credits_added: int = 0
+    credit_balance: int = 0
+    credit_expires_at: int = 0
     message: str
 
 
@@ -1006,6 +1139,8 @@ class AccountProfileResponse(BaseModel):
     role: Literal["user", "admin"]
     plan: Literal["free", "pro", "business"]
     plan_expires_at: int
+    credit_balance: int = 0
+    credit_expires_at: int = 0
     auth_provider: Literal["password", "google"]
     reports_count: int
     active_sessions_count: int

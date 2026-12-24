@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import secrets
 import sqlite3
 import time
 import uuid
@@ -29,6 +30,7 @@ from .schemas import (
     BillingOrderItem,
     BillingSettingsInput,
     CreateBillingOrderInput,
+    MarketAnalyzeResponse,
     MonitoredProductItem,
     PromoCodeCreateInput,
     PromoCodeItem,
@@ -41,7 +43,11 @@ VIETNAM_TZ = timezone(timedelta(hours=7))
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 MAX_STORED_SESSIONS = 100
+MAX_STORED_MARKET_REPORTS = 30
 POSTGRES_SCHEMA = "reviewpulse"
+CREDIT_PACK_CREDITS = 30
+CREDIT_PACK_TERM_DAYS = 180
+DEFAULT_CREDIT_PACK_PRICE_VND = 99000
 
 
 def configured_admin_id() -> str:
@@ -57,6 +63,19 @@ def effective_user_plan(raw_plan: str, expires_at: int, now_ts: int | None = Non
     if expires_at <= now:
         return "free"
     return plan
+
+
+def effective_credit_balance(
+    raw_balance: int, expires_at: int, now_ts: int | None = None,
+) -> tuple[int, int]:
+    balance = int(raw_balance or 0)
+    exp = int(expires_at or 0)
+    if balance <= 0:
+        return 0, 0
+    now = int(time.time()) if now_ts is None else now_ts
+    if exp > 0 and exp <= now:
+        return 0, 0
+    return balance, exp
 
 
 def get_db_path() -> Path:
@@ -102,8 +121,100 @@ def _connect() -> Iterator[Database]:
                 yield Database(conn)
 
 
+def _migrate_sqlite_check_constraints() -> None:
+    """Upgrade legacy SQLite CHECK constraints on billing_orders and promo_codes safely."""
+    url = os.getenv("DATABASE_URL", "").strip()
+    if url:
+        return
+    db_path = get_db_path()
+    if not db_path.exists():
+        return
+    with closing(sqlite3.connect(db_path, timeout=10.0)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = OFF")
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            bo_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='billing_orders'"
+            ).fetchone()
+            if bo_row and bo_row["sql"] and "'credit_pack'" not in bo_row["sql"]:
+                cols = {c["name"] for c in conn.execute("PRAGMA table_info(billing_orders)").fetchall()}
+                conn.execute("DROP INDEX IF EXISTS billing_orders_user")
+                conn.execute("DROP INDEX IF EXISTS billing_orders_status")
+                conn.execute("DROP INDEX IF EXISTS transfer_ref")
+                conn.execute("ALTER TABLE billing_orders RENAME TO _legacy_billing_orders_v2")
+                conn.execute("""
+                    CREATE TABLE billing_orders (
+                        order_code TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+                        user_email TEXT NOT NULL DEFAULT '',
+                        target_plan TEXT NOT NULL CHECK (target_plan IN ('pro','business','credit_pack')),
+                        amount_vnd INTEGER NOT NULL CHECK (amount_vnd > 0),
+                        months INTEGER NOT NULL CHECK (months BETWEEN 1 AND 12),
+                        credits_granted INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+                        created_at TEXT NOT NULL,
+                        processed_at TEXT NOT NULL DEFAULT '',
+                        note TEXT NOT NULL DEFAULT '',
+                        transaction_ref TEXT,
+                        entitlement_expires_at BIGINT NOT NULL DEFAULT 0,
+                        promo_code TEXT NOT NULL DEFAULT '',
+                        discount_vnd INTEGER NOT NULL DEFAULT 0,
+                        bank_id TEXT NOT NULL DEFAULT '',
+                        account_no TEXT NOT NULL DEFAULT '',
+                        account_name TEXT NOT NULL DEFAULT ''
+                    )
+                """)
+                copy_cols = [
+                    c for c in (
+                        "order_code", "user_id", "user_email", "target_plan", "amount_vnd", "months",
+                        "credits_granted", "status", "created_at", "processed_at", "note",
+                        "transaction_ref", "entitlement_expires_at", "promo_code", "discount_vnd",
+                        "bank_id", "account_no", "account_name",
+                    )
+                    if c in cols
+                ]
+                col_list = ", ".join(copy_cols)
+                conn.execute(f"INSERT INTO billing_orders ({col_list}) SELECT {col_list} FROM _legacy_billing_orders_v2")
+                conn.execute("DROP TABLE _legacy_billing_orders_v2")
+
+            pc_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='promo_codes'"
+            ).fetchone()
+            if pc_row and pc_row["sql"] and "'gift_credits'" not in pc_row["sql"]:
+                cols = {c["name"] for c in conn.execute("PRAGMA table_info(promo_codes)").fetchall()}
+                conn.execute("ALTER TABLE promo_codes RENAME TO _legacy_promo_codes_v2")
+                conn.execute("""
+                    CREATE TABLE promo_codes (
+                        code TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL CHECK (kind IN ('gift_plan','gift_credits','discount_pct')),
+                        target_plan TEXT NOT NULL DEFAULT 'pro' CHECK (target_plan IN ('pro','business','credit_pack','any')),
+                        duration_days INTEGER NOT NULL DEFAULT 7,
+                        credit_amount INTEGER NOT NULL DEFAULT 0,
+                        discount_pct INTEGER NOT NULL DEFAULT 0,
+                        max_uses INTEGER NOT NULL DEFAULT 50,
+                        used_count INTEGER NOT NULL DEFAULT 0,
+                        expires_at BIGINT NOT NULL DEFAULT 0,
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        description TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    )
+                """)
+                copy_cols = [
+                    c for c in (
+                        "code", "kind", "target_plan", "duration_days", "credit_amount", "discount_pct",
+                        "max_uses", "used_count", "expires_at", "is_active", "description", "created_at",
+                    )
+                    if c in cols
+                ]
+                col_list = ", ".join(copy_cols)
+                conn.execute(f"INSERT INTO promo_codes ({col_list}) SELECT {col_list} FROM _legacy_promo_codes_v2")
+                conn.execute("DROP TABLE _legacy_promo_codes_v2")
+
+
 def init_db() -> None:
     """Run once at startup. Preserve unowned v2.0 SQLite data outside the live tables."""
+    _migrate_sqlite_check_constraints()
     with _connect() as db:
         if db.postgres:
             db.execute("SELECT pg_advisory_xact_lock(748620934)")
@@ -142,6 +253,8 @@ def init_db() -> None:
             db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS primary_platform TEXT NOT NULL DEFAULT 'Shopee'")
             db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS industry TEXT NOT NULL DEFAULT ''")
             db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS contact_phone TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS credit_balance INTEGER NOT NULL DEFAULT 0")
+            db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS credit_expires_at BIGINT NOT NULL DEFAULT 0")
         else:
             existing_user_cols = {c["name"] for c in db.execute("PRAGMA table_info(users)").fetchall()}
             if "google_sub" not in existing_user_cols:
@@ -164,6 +277,10 @@ def init_db() -> None:
                 db.execute("ALTER TABLE users ADD COLUMN industry TEXT NOT NULL DEFAULT ''")
             if "contact_phone" not in existing_user_cols:
                 db.execute("ALTER TABLE users ADD COLUMN contact_phone TEXT NOT NULL DEFAULT ''")
+            if "credit_balance" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN credit_balance INTEGER NOT NULL DEFAULT 0")
+            if "credit_expires_at" not in existing_user_cols:
+                db.execute("ALTER TABLE users ADD COLUMN credit_expires_at BIGINT NOT NULL DEFAULT 0")
 
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS google_subject ON users(google_sub)")
         db.execute("""
@@ -283,6 +400,35 @@ def init_db() -> None:
             )
         """)
         db.execute("CREATE INDEX IF NOT EXISTS verification_expiry ON verification_codes(expires_at)")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS market_reports (
+                report_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL,
+                niche_name TEXT NOT NULL,
+                target_channel TEXT NOT NULL,
+                competitor_count INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS shop_market_reports
+            ON market_reports(user_id, created_at DESC, report_id DESC)
+        """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS public_shares (
+                share_token TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK (kind IN ('session', 'market')),
+                target_id TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                view_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (user_id, kind, target_id)
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS public_shares_owner ON public_shares(user_id, kind, target_id)")
         _init_billing(db, identity)
 
 
@@ -308,18 +454,91 @@ class _ProjectFull(Exception):
     pass
 
 
-def reserve_ai_usage(scope: str, user_id: str, expires_at: int, limit: int,
-                     project_limit: int, calls: int) -> str:
-    """Admit the whole job or roll back both reservations, including across workers."""
+def reserve_ai_usage(
+    scope: str,
+    user_id: str,
+    expires_at: int,
+    limit: int,
+    project_limit: int,
+    calls: int,
+    *,
+    now_ts: int | None = None,
+    allow_credits: bool = True,
+    project_expires_at: int | None = None,
+) -> str:
+    """Admit the whole job or roll back both reservations, including across workers.
+
+    Uses periodic shop quota first (weekly for Free, daily for Pro/Business); if exhausted
+    and allow_credits is True, atomically deducts 1 unexpired credit from users.credit_balance
+    inside the same transaction. Project-wide Gemini budget always tracks the daily window.
+    Returns: 'admitted' (periodic quota), 'admitted_credit' (credit pack), 'shop', or 'project'.
+    """
+    now = int(time.time()) if now_ts is None else now_ts
+    proj_exp = expires_at if project_expires_at is None else project_expires_at
+    source = "admitted"
     try:
-        with _connect() as db:
+        with _billing_write() as db:
             if not _take(db, scope, user_id, expires_at, limit):
-                return "shop"
-            if not _take(db, "gemini_calls", "project", expires_at, project_limit, calls):
+                if not allow_credits:
+                    return "shop"
+                deducted = db.execute(
+                    """UPDATE users
+                       SET credit_balance = credit_balance - 1
+                       WHERE id = ? AND is_active = 1 AND credit_balance > 0
+                         AND (credit_expires_at = 0 OR credit_expires_at > ?)
+                       RETURNING credit_balance""",
+                    (user_id, now),
+                ).fetchone()
+                if not deducted:
+                    return "shop"
+                source = "admitted_credit"
+            if not _take(db, "gemini_calls", "project", proj_exp, project_limit, calls):
                 raise _ProjectFull
     except _ProjectFull:
         return "project"
-    return "admitted"
+    return source
+
+
+def refund_ai_usage(
+    scope: str,
+    user_id: str,
+    expires_at: int,
+    source: Literal["daily", "credit"],
+    *,
+    now_ts: int | None = None,
+) -> bool:
+    """Atomically return 1 reserved shop unit when an AI call fails before producing live output."""
+    now = int(time.time()) if now_ts is None else now_ts
+    with _billing_write() as db:
+        if source == "credit":
+            restored = db.execute(
+                """UPDATE users
+                   SET credit_balance = credit_balance + 1
+                   WHERE id = ? AND is_active = 1
+                     AND (credit_expires_at = 0 OR credit_expires_at > ?)""",
+                (user_id, now),
+            )
+            return bool(restored.rowcount)
+        row = db.execute(
+            """SELECT used FROM usage_counters
+               WHERE scope = ? AND subject = ? AND expires_at = ?"""
+            + (" FOR UPDATE" if db.postgres else ""),
+            (scope, user_id, expires_at),
+        ).fetchone()
+        if not row:
+            return False
+        used = int(row["used"] or 0)
+        if used <= 1:
+            db.execute(
+                "DELETE FROM usage_counters WHERE scope = ? AND subject = ? AND expires_at = ?",
+                (scope, user_id, expires_at),
+            )
+        else:
+            db.execute(
+                "UPDATE usage_counters SET used = used - 1 WHERE scope = ? AND subject = ? AND expires_at = ?",
+                (scope, user_id, expires_at),
+            )
+        return True
 
 
 def project_calls(expires_at: int) -> int:
@@ -360,6 +579,14 @@ def _normalize_user_row(row: Any) -> dict[str, Any]:
     raw_plan = str(data.get("plan") or "free")
     expires_at = 0 if is_cfg_admin else int(data.get("plan_expires_at") or 0)
     plan = "business" if is_cfg_admin else effective_user_plan(raw_plan, expires_at)
+    credit_balance, credit_expires_at = (
+        (0, 0)
+        if is_cfg_admin
+        else effective_credit_balance(
+            int(data.get("credit_balance") or 0),
+            int(data.get("credit_expires_at") or 0),
+        )
+    )
     return {
         "id": str(data["id"]),
         "email": email,
@@ -368,6 +595,8 @@ def _normalize_user_row(row: Any) -> dict[str, Any]:
         "role": role,
         "plan": plan,
         "plan_expires_at": expires_at if plan != "free" else 0,
+        "credit_balance": credit_balance,
+        "credit_expires_at": credit_expires_at,
         "is_active": bool(data.get("is_active", 1)),
     }
 
@@ -409,7 +638,8 @@ def create_user(
         if not inserted.rowcount:
             return None
         row = db.execute(
-            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at,
+                      credit_balance, credit_expires_at, is_active
                FROM users WHERE id = ?""",
             (user_id,),
         ).fetchone()
@@ -419,7 +649,8 @@ def create_user(
 def find_user(email: str) -> dict[str, Any] | None:
     with _connect() as db:
         row = db.execute(
-            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active, google_sub
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at,
+                      credit_balance, credit_expires_at, is_active, google_sub
                FROM users WHERE email = ?""",
             (email,),
         ).fetchone()
@@ -432,7 +663,8 @@ def find_user(email: str) -> dict[str, Any] | None:
 def get_user_by_id(user_id: str) -> dict[str, Any] | None:
     with _connect() as db:
         row = db.execute(
-            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at,
+                      credit_balance, credit_expires_at, is_active
                FROM users WHERE id = ?""",
             (user_id,),
         ).fetchone()
@@ -443,7 +675,8 @@ def get_user_auth_record(user_id: str) -> dict[str, Any] | None:
     """Internal helper for credential verification inside authenticated account endpoints."""
     with _connect() as db:
         row = db.execute(
-            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active, google_sub
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at,
+                      credit_balance, credit_expires_at, is_active, google_sub
                FROM users WHERE id = ?""",
             (user_id,),
         ).fetchone()
@@ -469,7 +702,8 @@ def find_or_create_oauth_user(email: str, subject: str, allow_signup: bool) -> d
                 (uuid.uuid4().hex, email, _now(), subject),
             )
         row = db.execute(
-            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active FROM users
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at,
+                      credit_balance, credit_expires_at, is_active FROM users
                WHERE google_sub = ? AND email = ?""",
             (subject, email),
         ).fetchone()
@@ -481,7 +715,8 @@ def update_user_password(email: str, password_hash: str) -> dict[str, Any] | Non
     with _connect() as db:
         row = db.execute(
             """UPDATE users SET password_hash = ? WHERE email = ? AND is_active = 1 AND google_sub IS NULL
-               RETURNING id, email, display_name, password_hash, role, plan, plan_expires_at, is_active""",
+               RETURNING id, email, display_name, password_hash, role, plan, plan_expires_at,
+                         credit_balance, credit_expires_at, is_active""",
             (password_hash, email),
         ).fetchone()
         if not row:
@@ -497,7 +732,8 @@ def change_user_password(user_id: str, expected_old_hash: str, new_password_hash
         row = db.execute(
             """UPDATE users SET password_hash = ?
                WHERE id = ? AND is_active = 1 AND google_sub IS NULL AND password_hash = ?
-               RETURNING id, email, display_name, password_hash, role, plan, plan_expires_at, is_active""",
+               RETURNING id, email, display_name, password_hash, role, plan, plan_expires_at,
+                         credit_balance, credit_expires_at, is_active""",
             (new_password_hash, user_id, expected_old_hash),
         ).fetchone()
         if not row:
@@ -573,7 +809,8 @@ def consume_extension_pair_code(code_hash: str) -> dict[str, Any] | None:
         if not row or not row["user_id"]:
             return None
         user = db.execute(
-            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at, is_active
+            """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at,
+                      credit_balance, credit_expires_at, is_active
                FROM users WHERE id = ?""",
             (row["user_id"],),
         ).fetchone()
@@ -616,7 +853,8 @@ def session_user(user_id: str, jti: str) -> dict[str, Any] | None:
     with _connect() as db:
         row = db.execute(
             """SELECT users.id, users.email, users.display_name, users.password_hash, users.role,
-                      users.plan, users.plan_expires_at, users.is_active
+                      users.plan, users.plan_expires_at, users.credit_balance, users.credit_expires_at,
+                      users.is_active
                FROM users JOIN auth_sessions ON users.id = auth_sessions.user_id
                WHERE users.id = ? AND auth_sessions.jti = ? AND auth_sessions.expires_at > ?""",
             (user_id, jti, int(time.time())),
@@ -642,7 +880,8 @@ def _account_profile_in_tx(db: Database, user_id: str) -> dict[str, Any] | None:
     now = int(time.time())
     row = db.execute(
         """SELECT id, email, display_name, primary_platform, industry, contact_phone,
-                  created_at, role, plan, plan_expires_at, is_active, google_sub, password_hash
+                  created_at, role, plan, plan_expires_at, credit_balance, credit_expires_at,
+                  is_active, google_sub, password_hash
            FROM users WHERE id = ?""",
         (user_id,),
     ).fetchone()
@@ -675,6 +914,8 @@ def _account_profile_in_tx(db: Database, user_id: str) -> dict[str, Any] | None:
         "role": norm["role"],
         "plan": norm["plan"],
         "plan_expires_at": norm["plan_expires_at"],
+        "credit_balance": norm["credit_balance"],
+        "credit_expires_at": norm["credit_expires_at"],
         "auth_provider": "google" if is_google else "password",
         "reports_count": int(counts["reports_count"] or 0) if counts else 0,
         "active_sessions_count": int(counts["active_sessions_count"] or 0) if counts else 0,
@@ -774,6 +1015,8 @@ def revoke_other_auth_sessions(user_id: str, current_jti: str) -> int:
 
 def clear_user_reports(user_id: str) -> int:
     with _connect() as db:
+        db.execute("DELETE FROM public_shares WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM market_reports WHERE user_id = ?", (user_id,))
         deleted = db.execute("DELETE FROM analysis_sessions WHERE user_id = ?", (user_id,))
         return int(deleted.rowcount or 0)
 
@@ -832,6 +1075,8 @@ def delete_own_account(user_id: str) -> bool:
         db.execute("DELETE FROM usage_counters WHERE subject = ?", (user_id,))
         db.execute("DELETE FROM verification_codes WHERE user_id = ? OR target = ?", (user_id, user["email"]))
         db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM public_shares WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM market_reports WHERE user_id = ?", (user_id,))
         db.execute("DELETE FROM alert_logs WHERE user_id = ?", (user_id,))
         db.execute("DELETE FROM alert_settings WHERE user_id = ?", (user_id,))
         db.execute("DELETE FROM analysis_sessions WHERE user_id = ?", (user_id,))
@@ -920,6 +1165,10 @@ def update_session_tag_db(user_id: str, session_id: str, sku_tag: str) -> bool:
 
 def delete_session_db(user_id: str, session_id: str) -> bool:
     with _connect() as db:
+        db.execute(
+            "DELETE FROM public_shares WHERE user_id = ? AND kind = 'session' AND target_id = ?",
+            (user_id, session_id),
+        )
         return db.execute(
             "DELETE FROM analysis_sessions WHERE user_id = ? AND session_id = ?",
             (user_id, session_id),
@@ -1162,6 +1411,7 @@ def _init_billing(db: Database, identity: str) -> None:
             account_name TEXT NOT NULL DEFAULT '',
             pro_price_vnd INTEGER NOT NULL DEFAULT 199000,
             business_price_vnd INTEGER NOT NULL DEFAULT 499000,
+            credit_pack_price_vnd INTEGER NOT NULL DEFAULT 99000,
             updated_at TEXT NOT NULL
         )
     """)
@@ -1170,9 +1420,10 @@ def _init_billing(db: Database, identity: str) -> None:
             order_code TEXT PRIMARY KEY,
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
             user_email TEXT NOT NULL,
-            target_plan TEXT NOT NULL CHECK (target_plan IN ('pro','business')),
+            target_plan TEXT NOT NULL CHECK (target_plan IN ('pro','business','credit_pack')),
             amount_vnd INTEGER NOT NULL CHECK (amount_vnd > 0),
             months INTEGER NOT NULL CHECK (months BETWEEN 1 AND 12),
+            credits_granted INTEGER NOT NULL DEFAULT 0,
             status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
             created_at TEXT NOT NULL,
             processed_at TEXT NOT NULL DEFAULT '',
@@ -1181,8 +1432,12 @@ def _init_billing(db: Database, identity: str) -> None:
     """)
     # Upgrade early installations without activating any prior bank recipient.
     migrations = {
-        "billing_settings": {"payments_enabled": "INTEGER NOT NULL DEFAULT 0"},
+        "billing_settings": {
+            "payments_enabled": "INTEGER NOT NULL DEFAULT 0",
+            "credit_pack_price_vnd": f"INTEGER NOT NULL DEFAULT {DEFAULT_CREDIT_PACK_PRICE_VND}",
+        },
         "billing_orders": {
+            "credits_granted": "INTEGER NOT NULL DEFAULT 0",
             "transaction_ref": "TEXT",
             "entitlement_expires_at": "BIGINT NOT NULL DEFAULT 0",
             "promo_code": "TEXT NOT NULL DEFAULT ''",
@@ -1202,8 +1457,11 @@ def _init_billing(db: Database, identity: str) -> None:
             if key not in existing:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {key} {definition}")
     db.execute(
-        """INSERT INTO billing_settings (id,bank_id,account_no,account_name,pro_price_vnd,business_price_vnd,updated_at)
-           VALUES (1,'','','',199000,499000,?) ON CONFLICT(id) DO NOTHING""", (_now(),)
+        """INSERT INTO billing_settings (
+               id,bank_id,account_no,account_name,pro_price_vnd,business_price_vnd,credit_pack_price_vnd,updated_at
+           )
+           VALUES (1,'','','',199000,499000,?,?) ON CONFLICT(id) DO NOTHING""",
+        (DEFAULT_CREDIT_PACK_PRICE_VND, _now()),
     )
     db.execute("""UPDATE billing_settings SET account_name = ''
                   WHERE account_no = '' AND account_name <> '' AND payments_enabled = 0""")
@@ -1236,9 +1494,10 @@ def _init_billing(db: Database, identity: str) -> None:
     db.execute("""
         CREATE TABLE IF NOT EXISTS promo_codes (
             code TEXT PRIMARY KEY,
-            kind TEXT NOT NULL CHECK (kind IN ('gift_plan','discount_pct')),
-            target_plan TEXT NOT NULL DEFAULT 'pro' CHECK (target_plan IN ('pro','business','any')),
+            kind TEXT NOT NULL CHECK (kind IN ('gift_plan','gift_credits','discount_pct')),
+            target_plan TEXT NOT NULL DEFAULT 'pro' CHECK (target_plan IN ('pro','business','credit_pack','any')),
             duration_days INTEGER NOT NULL DEFAULT 7,
+            credit_amount INTEGER NOT NULL DEFAULT 0,
             discount_pct INTEGER NOT NULL DEFAULT 0,
             max_uses INTEGER NOT NULL DEFAULT 50,
             used_count INTEGER NOT NULL DEFAULT 0,
@@ -1248,6 +1507,42 @@ def _init_billing(db: Database, identity: str) -> None:
             created_at TEXT NOT NULL
         )
     """)
+    if db.postgres:
+        db.execute("ALTER TABLE promo_codes ADD COLUMN IF NOT EXISTS credit_amount INTEGER NOT NULL DEFAULT 0")
+        # Relax legacy PostgreSQL CHECK constraints when upgrading from v2 -> v3
+        for tbl, keyword, cname, expr in (
+            ("billing_orders", "credit_pack", "billing_orders_target_plan_v3_check", "target_plan IN ('pro','business','credit_pack')"),
+            ("promo_codes", "gift_credits", "promo_codes_kind_v3_check", "kind IN ('gift_plan','gift_credits','discount_pct')"),
+            ("promo_codes", "credit_pack", "promo_codes_target_plan_v3_check", "target_plan IN ('pro','business','credit_pack','any')"),
+        ):
+            constraints = db.execute(
+                """SELECT c.conname, pg_get_constraintdef(c.oid) AS def
+                   FROM pg_constraint c
+                   JOIN pg_class t ON t.oid = c.conrelid
+                   JOIN pg_namespace n ON n.oid = t.relnamespace
+                   WHERE n.nspname = ? AND t.relname = ? AND c.contype = 'c'""",
+                (POSTGRES_SCHEMA, tbl),
+            ).fetchall()
+            col_name = "kind" if "kind" in expr else "target_plan"
+            has_new = any(keyword in str(r["def"]) and col_name in str(r["def"]) for r in constraints)
+            if not has_new:
+                for r in constraints:
+                    cdef = str(r["def"])
+                    if col_name in cdef and keyword not in cdef:
+                        db.conn.execute(
+                            sql.SQL("ALTER TABLE {} DROP CONSTRAINT IF EXISTS {}").format(
+                                sql.Identifier(tbl), sql.Identifier(str(r["conname"]))
+                            )
+                        )
+                db.conn.execute(
+                    sql.SQL("ALTER TABLE {} ADD CONSTRAINT {} CHECK (" + expr + ")").format(
+                        sql.Identifier(tbl), sql.Identifier(cname)
+                    )
+                )
+    else:
+        existing_pc = {row["name"] for row in db.execute("PRAGMA table_info(promo_codes)")}
+        if "credit_amount" not in existing_pc:
+            db.execute("ALTER TABLE promo_codes ADD COLUMN credit_amount INTEGER NOT NULL DEFAULT 0")
     db.execute("""
         CREATE TABLE IF NOT EXISTS promo_redemptions (
             code TEXT NOT NULL REFERENCES promo_codes(code) ON DELETE CASCADE,
@@ -1269,7 +1564,8 @@ def _billing_write() -> Iterator[Database]:
 
 def _locked_user(db: Database, user_id: str) -> dict[str, Any] | None:
     row = db.execute(
-        """SELECT id, email, plan, plan_expires_at, is_active FROM users WHERE id = ?"""
+        """SELECT id, email, plan, plan_expires_at, credit_balance, credit_expires_at, is_active
+           FROM users WHERE id = ?"""
         + (" FOR UPDATE" if db.postgres else ""), (user_id,),
     ).fetchone()
     return _normalize_user_row(row) if row else None
@@ -1299,11 +1595,16 @@ def admin_audit_log() -> list[dict[str, Any]]:
 
 def _billing_settings(db: Database, lock: bool = False) -> dict[str, Any]:
     row = db.execute(
-        """SELECT bank_id,account_no,account_name,pro_price_vnd,business_price_vnd,payments_enabled
+        """SELECT bank_id,account_no,account_name,pro_price_vnd,business_price_vnd,
+                  credit_pack_price_vnd,payments_enabled
            FROM billing_settings WHERE id = 1"""
         + (" FOR UPDATE" if lock and db.postgres else ""),
     ).fetchone()
-    return {**dict(row), "payments_enabled": bool(row["payments_enabled"])}
+    return {
+        **dict(row),
+        "credit_pack_price_vnd": int(row["credit_pack_price_vnd"] or DEFAULT_CREDIT_PACK_PRICE_VND),
+        "payments_enabled": bool(row["payments_enabled"]),
+    }
 
 
 def update_billing_settings(actor_id: str, inp: BillingSettingsInput) -> dict[str, Any]:
@@ -1316,13 +1617,14 @@ def update_billing_settings(actor_id: str, inp: BillingSettingsInput) -> dict[st
             raise BillingConflict("Hãy đối soát các đơn đang chờ trước khi đổi tài khoản nhận tiền.")
         db.execute(
             """UPDATE billing_settings SET bank_id=?, account_no=?, account_name=?,
-               pro_price_vnd=?, business_price_vnd=?, payments_enabled=?, updated_at=? WHERE id=1""",
+               pro_price_vnd=?, business_price_vnd=?, credit_pack_price_vnd=?,
+               payments_enabled=?, updated_at=? WHERE id=1""",
             (inp.bank_id, inp.account_no, inp.account_name, inp.pro_price_vnd,
-             inp.business_price_vnd, int(inp.payments_enabled), _now()),
+             inp.business_price_vnd, inp.credit_pack_price_vnd, int(inp.payments_enabled), _now()),
         )
         detail = (
             f"{'Bật' if inp.payments_enabled else 'Tắt'} nhận tiền. "
-            f"Pro {inp.pro_price_vnd} đ, Business {inp.business_price_vnd} đ."
+            f"Gói Lẻ {inp.credit_pack_price_vnd} đ, Pro {inp.pro_price_vnd} đ, Business {inp.business_price_vnd} đ."
         )
         if changed:
             detail += " Đã đổi thông tin người nhận."
@@ -1332,6 +1634,7 @@ def update_billing_settings(actor_id: str, inp: BillingSettingsInput) -> dict[st
 
 def _order_item(row: Any, *, show_bank: bool = True) -> BillingOrderItem:
     data = dict(row)
+    data["credits_granted"] = int(data.get("credits_granted") or 0)
     if not show_bank:
         data.update(dict.fromkeys(_BANK_FIELDS, ""))
     return BillingOrderItem(**data)
@@ -1348,7 +1651,10 @@ def shop_billing(user_id: str, is_admin: bool) -> dict[str, Any]:
             (user_id,),
         ).fetchall()
         return {
-            **settings, "term_days": BILLING_TERM_DAYS,
+            **settings,
+            "term_days": BILLING_TERM_DAYS,
+            "credit_pack_credits": CREDIT_PACK_CREDITS,
+            "credit_pack_days": CREDIT_PACK_TERM_DAYS,
             "orders": [_order_item(r, show_bank=settings["payments_enabled"] and r["status"] == "pending")
                        for r in rows],
         }
@@ -1360,6 +1666,8 @@ _PLAN_RANK = {"free": 0, "pro": 1, "business": 2}
 def _check_plan_change(user: dict[str, Any], target_plan: str) -> None:
     if not user["is_active"] or user["role"] == "admin":
         raise BillingConflict("Tài khoản này không thể nhận gói trả phí.")
+    if target_plan == "credit_pack":
+        return
     if user["plan"] != "free":
         if not user["plan_expires_at"]:
             raise BillingConflict("Tài khoản đã có gói không giới hạn thời hạn.")
@@ -1392,15 +1700,22 @@ def create_billing_order(user_id: str, inp: CreateBillingOrderInput) -> BillingO
                 return _order_item(pending)
             raise BillingConflict("Bạn đã có đơn chờ xử lý. Hãy kiểm tra đơn hiện tại.")
 
-        base_amount = settings[f"{inp.target_plan}_price_vnd"] * inp.months
+        if inp.target_plan == "credit_pack":
+            base_amount = settings["credit_pack_price_vnd"] * inp.months
+            credits_granted = CREDIT_PACK_CREDITS * inp.months
+        else:
+            base_amount = settings[f"{inp.target_plan}_price_vnd"] * inp.months
+            credits_granted = 0
+
         discount_vnd = 0
         promo_code = inp.promo_code.strip().upper()
         if promo_code:
             promo = _validate_promo_row(db, user_id, promo_code, lock=True)
             if promo["kind"] != "discount_pct":
-                raise BillingConflict("Đây là mã kích hoạt gói trực tiếp. Hãy dùng ở ô Kích hoạt Giftcode.")
+                raise BillingConflict("Đây là mã kích hoạt trực tiếp. Hãy dùng ở ô Kích hoạt Giftcode.")
             if promo["target_plan"] not in ("any", inp.target_plan):
-                raise BillingConflict(f"Mã {promo_code} chỉ áp dụng cho gói {promo['target_plan'].upper()}.")
+                target_label = "GÓI LẺ" if promo["target_plan"] == "credit_pack" else promo["target_plan"].upper()
+                raise BillingConflict(f"Mã {promo_code} chỉ áp dụng cho gói {target_label}.")
             raw_discount = (base_amount * int(promo["discount_pct"])) // 100
             amount = max(10_000, base_amount - raw_discount)
             discount_vnd = max(0, base_amount - amount)
@@ -1429,9 +1744,9 @@ def create_billing_order(user_id: str, inp: CreateBillingOrderInput) -> BillingO
 
         row = db.execute(
             """INSERT INTO billing_orders (order_code,user_id,user_email,target_plan,amount_vnd,
-                   months,created_at,bank_id,account_no,account_name,promo_code,discount_vnd)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *""",
-            (code, user_id, user["email"], inp.target_plan, amount, inp.months, _now(),
+                   months,credits_granted,created_at,bank_id,account_no,account_name,promo_code,discount_vnd)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *""",
+            (code, user_id, user["email"], inp.target_plan, amount, inp.months, credits_granted, _now(),
              settings["bank_id"], settings["account_no"], settings["account_name"], promo_code, discount_vnd),
         ).fetchone()
         return _order_item(row)
@@ -1443,7 +1758,7 @@ def list_all_billing_orders(status_filter: str = "", limit: int = 100) -> list[A
             """SELECT * FROM billing_orders WHERE (? = '' OR status = ?)
                ORDER BY created_at DESC LIMIT ?""", (status_filter, status_filter, limit),
         ).fetchall()
-        return [AdminOrderItem(**dict(row)) for row in rows]
+        return [AdminOrderItem(**{**dict(row), "credits_granted": int(row["credits_granted"] or 0)}) for row in rows]
 
 
 def process_billing_order(
@@ -1470,20 +1785,31 @@ def process_billing_order(
             raise BillingConflict("Đơn đã được xử lý. Vui lòng tải lại danh sách.")
 
         expiry = 0
+        new_credit_bal = 0
+        credits_to_add = 0
+        is_credit_pack = row["target_plan"] == "credit_pack"
         if status == "approved":
             user = _locked_user(db, row["user_id"])
             if not user or row["user_id"] == actor_id:
                 raise BillingConflict("Không thể cấp gói cho tài khoản này.")
             _check_plan_change(user, row["target_plan"])
             now_ts = int(time.time())
-            added_sec = row["months"] * BILLING_TERM_DAYS * 86400
-            if user["plan"] == "pro" and row["target_plan"] == "business" and user["plan_expires_at"] > now_ts:
-                settings = _billing_settings(db)
-                remaining_sec = max(0, user["plan_expires_at"] - now_ts)
-                ratio = min(1.0, settings["pro_price_vnd"] / max(1, settings["business_price_vnd"]))
-                expiry = now_ts + int(round(remaining_sec * ratio)) + added_sec
+            if is_credit_pack:
+                credits_to_add = int(row["credits_granted"] or 0) or (int(row["months"]) * CREDIT_PACK_CREDITS)
+                cur_bal, cur_exp = effective_credit_balance(
+                    user["credit_balance"], user["credit_expires_at"], now_ts,
+                )
+                new_credit_bal = cur_bal + credits_to_add
+                expiry = max(cur_exp, now_ts + CREDIT_PACK_TERM_DAYS * 86400)
             else:
-                expiry = max(now_ts, user["plan_expires_at"]) + added_sec
+                added_sec = row["months"] * BILLING_TERM_DAYS * 86400
+                if user["plan"] == "pro" and row["target_plan"] == "business" and user["plan_expires_at"] > now_ts:
+                    settings = _billing_settings(db)
+                    remaining_sec = max(0, user["plan_expires_at"] - now_ts)
+                    ratio = min(1.0, settings["pro_price_vnd"] / max(1, settings["business_price_vnd"]))
+                    expiry = now_ts + int(round(remaining_sec * ratio)) + added_sec
+                else:
+                    expiry = max(now_ts, user["plan_expires_at"]) + added_sec
 
         try:
             updated = db.execute(
@@ -1496,8 +1822,16 @@ def process_billing_order(
         if not updated:
             raise BillingConflict("Đơn đã được xử lý.")
         if status == "approved":
-            db.execute("UPDATE users SET plan=?, plan_expires_at=? WHERE id=?",
-                       (row["target_plan"], expiry, row["user_id"]))
+            if is_credit_pack:
+                db.execute(
+                    "UPDATE users SET credit_balance=?, credit_expires_at=? WHERE id=?",
+                    (new_credit_bal, expiry, row["user_id"]),
+                )
+            else:
+                db.execute(
+                    "UPDATE users SET plan=?, plan_expires_at=? WHERE id=?",
+                    (row["target_plan"], expiry, row["user_id"]),
+                )
         elif row["promo_code"]:
             released = db.execute(
                 "DELETE FROM promo_redemptions WHERE code=? AND user_id=? AND order_code=?",
@@ -1510,8 +1844,12 @@ def process_billing_order(
                     (row["promo_code"],),
                 )
         action = "Xác nhận thanh toán" if status == "approved" else "Từ chối đơn"
-        _audit(db, actor_id, action, row["order_code"],
-               f"{row['target_plan'].upper()}, {row['months']} kỳ, {row['amount_vnd']} đ.")
+        audit_detail = (
+            f"Gói Lẻ +{credits_to_add or (int(row['months']) * CREDIT_PACK_CREDITS)} lượt ({row['months']} gói), {row['amount_vnd']} đ."
+            if is_credit_pack
+            else f"{row['target_plan'].upper()}, {row['months']} kỳ, {row['amount_vnd']} đ."
+        )
+        _audit(db, actor_id, action, row["order_code"], audit_detail)
         return _order_item(updated)
 
 
@@ -1551,7 +1889,8 @@ def admin_list_users(
     params.append(limit)
     with _connect() as db:
         rows = db.execute(
-            f"""SELECT u.id, u.email, u.plan, u.plan_expires_at, u.is_active, u.created_at,
+            f"""SELECT u.id, u.email, u.plan, u.plan_expires_at, u.credit_balance, u.credit_expires_at,
+                       u.is_active, u.created_at,
                        COALESCE(u.admin_note, '') AS admin_note,
                        CASE WHEN COALESCE(u.google_sub, '') <> '' THEN 1 ELSE 0 END AS has_google,
                        (SELECT COUNT(*) FROM auth_sessions se WHERE se.user_id=u.id AND se.expires_at>?) AS active_sessions,
@@ -1574,7 +1913,10 @@ def admin_list_users(
                     **dict(row),
                     "has_google": bool(row["has_google"]),
                     "active_sessions": int(row["active_sessions"] or 0),
-                    **{field: norm[field] for field in ("role", "plan", "plan_expires_at", "is_active")},
+                    **{
+                        field: norm[field]
+                        for field in ("role", "plan", "plan_expires_at", "credit_balance", "credit_expires_at", "is_active")
+                    },
                 }
             )
         return users
@@ -1588,16 +1930,34 @@ def admin_update_user(actor_id: str, target_id: str, inp: AdminUpdateUserInput) 
         if target_id == actor_id or user["role"] == "admin":
             raise BillingConflict("Không thể thay đổi tài khoản chủ hệ thống tại đây.")
         changes = []
+        now_ts = int(time.time())
         if inp.plan is not None:
             if db.execute(
                 "SELECT 1 FROM billing_orders WHERE user_id=? AND status='pending' LIMIT 1", (target_id,)
             ).fetchone():
                 raise BillingConflict("Hãy đối soát đơn chờ của shop trước khi đổi gói thủ công.")
-            expiry = 0 if inp.plan == "free" else int(time.time()) + inp.duration_days * 86400
+            expiry = 0 if inp.plan == "free" else now_ts + inp.duration_days * 86400
             db.execute("UPDATE users SET plan=?, plan_expires_at=? WHERE id=?",
                        (inp.plan, expiry, target_id))
             change = f"{user['plan'].upper()} → {inp.plan.upper()}"
             changes.append(change + (f" ({inp.duration_days} ngày)" if expiry else ""))
+        if inp.add_credits is not None and inp.add_credits != 0:
+            cur_bal, cur_exp = effective_credit_balance(
+                user["credit_balance"], user["credit_expires_at"], now_ts,
+            )
+            new_bal = max(0, cur_bal + inp.add_credits)
+            if new_bal == 0:
+                new_exp = 0
+            elif inp.add_credits > 0:
+                new_exp = max(cur_exp, now_ts + inp.credit_days * 86400)
+            else:
+                new_exp = cur_exp
+            db.execute(
+                "UPDATE users SET credit_balance=?, credit_expires_at=? WHERE id=?",
+                (new_bal, new_exp, target_id),
+            )
+            sign = "+" if inp.add_credits > 0 else ""
+            changes.append(f"Lượt lẻ {sign}{inp.add_credits} (số dư: {new_bal})")
         if inp.is_active is not None:
             db.execute("UPDATE users SET is_active=? WHERE id=?", (int(inp.is_active), target_id))
             if not inp.is_active:
@@ -1647,6 +2007,8 @@ def admin_create_user(
         "role": "user",
         "plan": plan,
         "plan_expires_at": expiry,
+        "credit_balance": 0,
+        "credit_expires_at": 0,
         "is_active": True,
         "created_at": created_at,
         "report_count": 0,
@@ -1663,7 +2025,8 @@ def admin_get_user_detail(target_id: str, midnight_ts: int) -> dict[str, Any] | 
     now_ts = int(time.time())
     with _connect() as db:
         row = db.execute(
-            """SELECT u.id, u.email, u.plan, u.plan_expires_at, u.is_active, u.created_at,
+            """SELECT u.id, u.email, u.plan, u.plan_expires_at, u.credit_balance, u.credit_expires_at,
+                      u.is_active, u.created_at,
                       COALESCE(u.admin_note, '') AS admin_note,
                       CASE WHEN COALESCE(u.google_sub, '') <> '' THEN 1 ELSE 0 END AS has_google,
                       (SELECT COUNT(*) FROM auth_sessions se WHERE se.user_id=u.id AND se.expires_at>?) AS active_sessions,
@@ -1683,7 +2046,10 @@ def admin_get_user_detail(target_id: str, midnight_ts: int) -> dict[str, Any] | 
             **dict(row),
             "has_google": bool(row["has_google"]),
             "active_sessions": int(row["active_sessions"] or 0),
-            **{field: norm[field] for field in ("role", "plan", "plan_expires_at", "is_active")},
+            **{
+                field: norm[field]
+                for field in ("role", "plan", "plan_expires_at", "credit_balance", "credit_expires_at", "is_active")
+            },
         }
         reports = [
             dict(r)
@@ -1744,6 +2110,10 @@ def admin_delete_user_report(actor_id: str, target_id: str, session_id: str) -> 
         ).fetchone()
         if not row:
             return False
+        db.execute(
+            "DELETE FROM public_shares WHERE user_id = ? AND kind = 'session' AND target_id = ?",
+            (target_id, session_id),
+        )
         db.execute("DELETE FROM analysis_sessions WHERE user_id = ? AND session_id = ?", (target_id, session_id))
         _audit(
             db,
@@ -1786,6 +2156,8 @@ def admin_delete_user(actor_id: str, target_id: str) -> bool:
         db.execute("DELETE FROM usage_counters WHERE subject = ?", (target_id,))
         db.execute("DELETE FROM verification_codes WHERE user_id = ? OR target = ?", (target_id, user["email"]))
         db.execute("DELETE FROM auth_sessions WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM public_shares WHERE user_id = ?", (target_id,))
+        db.execute("DELETE FROM market_reports WHERE user_id = ?", (target_id,))
         db.execute("DELETE FROM alert_logs WHERE user_id = ?", (target_id,))
         db.execute("DELETE FROM alert_settings WHERE user_id = ?", (target_id,))
         db.execute("DELETE FROM analysis_sessions WHERE user_id = ?", (target_id,))
@@ -1837,17 +2209,21 @@ def admin_overview_stats(midnight_ts: int) -> dict[str, Any]:
         stats = db.execute(
             """SELECT (SELECT COUNT(*) FROM users WHERE id<>?) AS total_users,
                       (SELECT COUNT(*) FROM users WHERE id<>? AND created_at>=?) AS new_users_7d,
+                      (SELECT COUNT(*) FROM users WHERE id<>? AND is_active=1 AND credit_balance>0
+                          AND (credit_expires_at=0 OR credit_expires_at>?)) AS credit_pack_users,
                       (SELECT COUNT(*) FROM analysis_sessions) AS total_reports,
                       (SELECT COUNT(*) FROM billing_orders WHERE status='pending') AS pending_orders,
                       (SELECT COALESCE(SUM(amount_vnd),0) FROM billing_orders
                           WHERE status='pending') AS pending_amount_vnd,
                       (SELECT COALESCE(SUM(amount_vnd),0) FROM billing_orders
                           WHERE status='approved') AS approved_revenue_vnd,
+                      (SELECT COALESCE(SUM(amount_vnd),0) FROM billing_orders
+                          WHERE status='approved' AND target_plan='credit_pack') AS credit_pack_revenue_vnd,
                       (SELECT COUNT(*) FROM promo_codes
                           WHERE is_active=1 AND used_count<max_uses AND (expires_at=0 OR expires_at>?)) AS active_promos,
                       (SELECT COALESCE(SUM(used),0) FROM usage_counters
                           WHERE scope IN ('analysis','tools') AND expires_at=?) AS ai_calls_today""",
-            (owner_id, owner_id, cutoff_7d_utc, now_ts, midnight_ts),
+            (owner_id, owner_id, cutoff_7d_utc, owner_id, now_ts, now_ts, midnight_ts),
         ).fetchone()
 
         sys_cfg = _system_settings_row(db)
@@ -1989,6 +2365,7 @@ def update_system_settings(actor_id: str, inp: AdminSystemSettings) -> dict[str,
 def _promo_item(row: Any) -> PromoCodeItem:
     data = dict(row)
     data["is_active"] = bool(data["is_active"])
+    data["credit_amount"] = int(data.get("credit_amount") or 0)
     return PromoCodeItem(**data)
 
 
@@ -2007,14 +2384,15 @@ def admin_create_promo_code(actor_id: str, inp: PromoCodeCreateInput) -> PromoCo
         try:
             row = db.execute(
                 """INSERT INTO promo_codes (
-                       code, kind, target_plan, duration_days, discount_pct,
+                       code, kind, target_plan, duration_days, credit_amount, discount_pct,
                        max_uses, used_count, expires_at, is_active, description, created_at
-                   ) VALUES (?,?,?,?,?,?,0,?,1,?,?) RETURNING *""",
+                   ) VALUES (?,?,?,?,?,?,?,0,?,1,?,?) RETURNING *""",
                 (
                     inp.code,
                     inp.kind,
                     inp.target_plan,
                     inp.duration_days,
+                    inp.credit_amount,
                     inp.discount_pct,
                     inp.max_uses,
                     expires_at,
@@ -2024,11 +2402,12 @@ def admin_create_promo_code(actor_id: str, inp: PromoCodeCreateInput) -> PromoCo
             ).fetchone()
         except (sqlite3.IntegrityError, psycopg.errors.UniqueViolation) as exc:
             raise BillingConflict(f"Mã {inp.code} đã tồn tại. Vui lòng chọn mã khác.") from exc
-        summary = (
-            f"Giftcode {inp.target_plan.upper()} {inp.duration_days} ngày"
-            if inp.kind == "gift_plan"
-            else f"Giảm {inp.discount_pct}% ({inp.target_plan.upper()})"
-        )
+        if inp.kind == "gift_plan":
+            summary = f"Giftcode {inp.target_plan.upper()} {inp.duration_days} ngày"
+        elif inp.kind == "gift_credits":
+            summary = f"Giftcode +{inp.credit_amount} lượt (hạn {inp.duration_days} ngày)"
+        else:
+            summary = f"Giảm {inp.discount_pct}% ({inp.target_plan.upper()})"
         _audit(db, actor_id, "Tạo mã ưu đãi", inp.code, f"{summary}, tối đa {inp.max_uses} lượt.")
         return _promo_item(row)
 
@@ -2082,6 +2461,7 @@ def preview_promo_code(user_id: str, raw_code: str) -> PromoPreviewResponse:
             kind=row["kind"],
             target_plan=row["target_plan"],
             duration_days=int(row["duration_days"]),
+            credit_amount=int(row.get("credit_amount") or 0),
             discount_pct=int(row["discount_pct"]),
             description=str(row["description"]),
         )
@@ -2096,8 +2476,53 @@ def redeem_gift_code(user_id: str, raw_code: str) -> RedeemCodeResponse:
         if user["role"] == "admin":
             raise BillingConflict("Tài khoản Quản trị viên đã có đặc quyền gói cao nhất.")
         promo = _validate_promo_row(db, user_id, code, lock=True)
-        if promo["kind"] != "gift_plan":
+        if promo["kind"] == "discount_pct":
             raise BillingConflict("Đây là mã giảm giá chuyển khoản. Hãy áp dụng khi tạo đơn nâng cấp bên dưới.")
+
+        now = int(time.time())
+
+        if promo["kind"] == "gift_credits":
+            credit_amount = int(promo.get("credit_amount") or 0)
+            days = int(promo["duration_days"] or CREDIT_PACK_TERM_DAYS)
+            if credit_amount <= 0:
+                raise BillingConflict("Cấu hình lượt tặng của mã không hợp lệ.")
+            claimed = db.execute(
+                """INSERT INTO promo_redemptions (code, user_id, redeemed_at, order_code)
+                   VALUES (?, ?, ?, '') ON CONFLICT(code, user_id) DO NOTHING""",
+                (code, user_id, _now()),
+            )
+            if not claimed.rowcount:
+                raise BillingConflict("Shop của bạn đã sử dụng mã ưu đãi này rồi.")
+            taken = db.execute(
+                """UPDATE promo_codes SET used_count = used_count + 1
+                   WHERE code = ? AND is_active = 1 AND used_count < max_uses""",
+                (code,),
+            )
+            if not taken.rowcount:
+                raise BillingConflict("Mã ưu đãi vừa hết lượt sử dụng.")
+            cur_bal, cur_exp = effective_credit_balance(
+                user["credit_balance"], user["credit_expires_at"], now,
+            )
+            new_bal = cur_bal + credit_amount
+            new_exp = max(cur_exp, now + days * 86400)
+            db.execute(
+                "UPDATE users SET credit_balance = ?, credit_expires_at = ? WHERE id = ?",
+                (new_bal, new_exp, user_id),
+            )
+            return RedeemCodeResponse(
+                code=code,
+                kind="gift_credits",
+                activated_plan=user["plan"],  # type: ignore[arg-type]
+                duration_days=days,
+                plan_expires_at=user["plan_expires_at"],
+                credits_added=credit_amount,
+                credit_balance=new_bal,
+                credit_expires_at=new_exp,
+                message=f"Đã cộng +{credit_amount} lượt phân tích & công cụ (hạn {days} ngày) thành công!",
+            )
+
+        if promo["kind"] != "gift_plan":
+            raise BillingConflict("Loại mã ưu đãi không hợp lệ.")
 
         if db.execute(
             "SELECT 1 FROM billing_orders WHERE user_id = ? AND status = 'pending' LIMIT 1",
@@ -2108,7 +2533,6 @@ def redeem_gift_code(user_id: str, raw_code: str) -> RedeemCodeResponse:
         target_plan: str = promo["target_plan"]
         if target_plan not in ("pro", "business"):
             raise BillingConflict("Cấu hình gói của mã không hợp lệ.")
-        now = int(time.time())
         if user["plan"] == "business" and target_plan == "pro" and user["plan_expires_at"] > now:
             raise BillingConflict("Shop đang sử dụng gói Business cao hơn gói của mã kích hoạt này.")
         if user["plan"] == "pro" and target_plan == "business" and user["plan_expires_at"] > now:
@@ -2139,8 +2563,229 @@ def redeem_gift_code(user_id: str, raw_code: str) -> RedeemCodeResponse:
         )
         return RedeemCodeResponse(
             code=code,
+            kind="gift_plan",
             activated_plan=target_plan,  # type: ignore[arg-type]
             duration_days=days,
             plan_expires_at=new_expiry,
+            credit_balance=user["credit_balance"],
+            credit_expires_at=user["credit_expires_at"],
             message=f"Đã kích hoạt gói {target_plan.upper()} ({days} ngày) thành công!",
         )
+
+
+# ---- Persisted Market Research Reports & Public Read-Only Share Links ----
+
+
+def save_market_report_db(user_id: str, result: MarketAnalyzeResponse) -> str:
+    report_id = result.report_id or uuid.uuid4().hex
+    stored = result.model_copy(update={"report_id": report_id})
+    with _connect() as db:
+        if db.postgres:
+            db.execute("SELECT id FROM users WHERE id = ? FOR UPDATE", (user_id,))
+        db.execute(
+            """INSERT INTO market_reports (
+                   report_id, user_id, created_at, niche_name, target_channel,
+                   competitor_count, payload_json
+               ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                report_id,
+                user_id,
+                _now(),
+                stored.niche_name[:200],
+                stored.target_channel,
+                int(stored.competitor_count),
+                stored.model_dump_json(),
+            ),
+        )
+        # Evict oldest market reports beyond retention cap along with any orphaned shares
+        evicted = db.execute(
+            """SELECT report_id FROM market_reports WHERE user_id = ? AND report_id NOT IN (
+                   SELECT report_id FROM market_reports WHERE user_id = ?
+                   ORDER BY created_at DESC, report_id DESC LIMIT ?
+               )""",
+            (user_id, user_id, MAX_STORED_MARKET_REPORTS),
+        ).fetchall()
+        for row in evicted:
+            db.execute(
+                "DELETE FROM public_shares WHERE user_id = ? AND kind = 'market' AND target_id = ?",
+                (user_id, row["report_id"]),
+            )
+            db.execute(
+                "DELETE FROM market_reports WHERE user_id = ? AND report_id = ?",
+                (user_id, row["report_id"]),
+            )
+    return report_id
+
+
+def _resolve_share_target_owner(
+    db: Database,
+    actor_id: str,
+    kind: Literal["session", "market"],
+    target_id: str,
+    *,
+    is_admin: bool = False,
+) -> str | None:
+    """Return owner user_id if the target report exists and actor is owner (or Admin)."""
+    table = "analysis_sessions" if kind == "session" else "market_reports"
+    id_col = "session_id" if kind == "session" else "report_id"
+    if is_admin:
+        row = db.execute(f"SELECT user_id FROM {table} WHERE {id_col} = ?", (target_id,)).fetchone()
+    else:
+        row = db.execute(
+            f"SELECT user_id FROM {table} WHERE user_id = ? AND {id_col} = ?",
+            (actor_id, target_id),
+        ).fetchone()
+    return str(row["user_id"]) if row else None
+
+
+def get_public_share_status(
+    actor_id: str,
+    kind: Literal["session", "market"],
+    target_id: str,
+    *,
+    is_admin: bool = False,
+) -> dict[str, Any] | None:
+    with _connect() as db:
+        owner_id = _resolve_share_target_owner(db, actor_id, kind, target_id, is_admin=is_admin)
+        if not owner_id:
+            return None
+        row = db.execute(
+            """SELECT share_token, is_active, view_count, created_at
+               FROM public_shares
+               WHERE user_id = ? AND kind = ? AND target_id = ? AND is_active = 1""",
+            (owner_id, kind, target_id),
+        ).fetchone()
+        if not row:
+            return {
+                "shared": False,
+                "kind": kind,
+                "target_id": target_id,
+                "share_token": "",
+                "share_path": "",
+                "view_count": 0,
+                "created_at": "",
+            }
+        token = str(row["share_token"])
+        return {
+            "shared": True,
+            "kind": kind,
+            "target_id": target_id,
+            "share_token": token,
+            "share_path": f"/share/{token}",
+            "view_count": int(row["view_count"] or 0),
+            "created_at": str(row["created_at"] or ""),
+        }
+
+
+def create_public_share(
+    actor_id: str,
+    kind: Literal["session", "market"],
+    target_id: str,
+    *,
+    regenerate: bool = False,
+    is_admin: bool = False,
+) -> dict[str, Any] | None:
+    with _billing_write() as db:
+        owner_id = _resolve_share_target_owner(db, actor_id, kind, target_id, is_admin=is_admin)
+        if not owner_id:
+            return None
+        existing = db.execute(
+            """SELECT share_token, is_active, view_count, created_at
+               FROM public_shares
+               WHERE user_id = ? AND kind = ? AND target_id = ?""",
+            (owner_id, kind, target_id),
+        ).fetchone()
+        if existing and bool(existing["is_active"]) and not regenerate:
+            token = str(existing["share_token"])
+            return {
+                "shared": True,
+                "kind": kind,
+                "target_id": target_id,
+                "share_token": token,
+                "share_path": f"/share/{token}",
+                "view_count": int(existing["view_count"] or 0),
+                "created_at": str(existing["created_at"] or ""),
+            }
+        if existing:
+            db.execute(
+                "DELETE FROM public_shares WHERE user_id = ? AND kind = ? AND target_id = ?",
+                (owner_id, kind, target_id),
+            )
+        token = "rp_" + secrets.token_urlsafe(22)
+        now_iso = _now()
+        db.execute(
+            """INSERT INTO public_shares (
+                   share_token, user_id, kind, target_id, is_active, view_count, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, 1, 0, ?, ?)""",
+            (token, owner_id, kind, target_id, now_iso, now_iso),
+        )
+        return {
+            "shared": True,
+            "kind": kind,
+            "target_id": target_id,
+            "share_token": token,
+            "share_path": f"/share/{token}",
+            "view_count": 0,
+            "created_at": now_iso,
+        }
+
+
+def revoke_public_share(
+    actor_id: str,
+    kind: Literal["session", "market"],
+    target_id: str,
+    *,
+    is_admin: bool = False,
+) -> bool | None:
+    """Return None if report not found / unauthorized, True if revoked, False if wasn't shared."""
+    with _billing_write() as db:
+        owner_id = _resolve_share_target_owner(db, actor_id, kind, target_id, is_admin=is_admin)
+        if not owner_id:
+            return None
+        deleted = db.execute(
+            "DELETE FROM public_shares WHERE user_id = ? AND kind = ? AND target_id = ?",
+            (owner_id, kind, target_id),
+        )
+        return bool(deleted.rowcount)
+
+
+def read_public_share_record(share_token: str) -> dict[str, Any] | None:
+    """Read an active public share and its underlying report payload without exposing owner metadata."""
+    with _billing_write() as db:
+        share = db.execute(
+            """SELECT share_token, user_id, kind, target_id, view_count, created_at
+               FROM public_shares
+               WHERE share_token = ? AND is_active = 1""",
+            (share_token,),
+        ).fetchone()
+        if not share:
+            return None
+        kind = str(share["kind"])
+        owner_id = str(share["user_id"])
+        target_id = str(share["target_id"])
+        if kind == "session":
+            rep = db.execute(
+                "SELECT payload_json FROM analysis_sessions WHERE user_id = ? AND session_id = ?",
+                (owner_id, target_id),
+            ).fetchone()
+        else:
+            rep = db.execute(
+                "SELECT payload_json FROM market_reports WHERE user_id = ? AND report_id = ?",
+                (owner_id, target_id),
+            ).fetchone()
+        if not rep:
+            return None
+        updated = db.execute(
+            """UPDATE public_shares SET view_count = view_count + 1, updated_at = ?
+               WHERE share_token = ? AND is_active = 1
+               RETURNING view_count""",
+            (_now(), share_token),
+        ).fetchone()
+        views = int(updated["view_count"]) if updated else int(share["view_count"] or 0) + 1
+        return {
+            "share_token": str(share["share_token"]),
+            "kind": kind,
+            "shared_at": str(share["created_at"] or ""),
+            "view_count": views,
+            "payload_json": str(rep["payload_json"]),
+        }

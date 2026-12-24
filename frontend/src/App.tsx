@@ -633,7 +633,7 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                   <li>
                     <button
                       type="button"
-                      onClick={() => setActiveTab(result ? 'optimizer' : 'ingest')}
+                      onClick={() => setActiveTab('compare')}
                       className="flex h-full w-full cursor-pointer items-start gap-2.5 rounded-lg border border-blue-100 bg-white p-3 text-left transition-colors hover:border-blue-300"
                     >
                       <span className="font-mono-num inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-200 text-[11px] font-bold text-slate-700">
@@ -641,9 +641,9 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                       </span>
                       <span className="text-xs leading-relaxed text-slate-700">
                         <strong className="block font-semibold text-slate-900">
-                          Xem 3 việc cần sửa &amp; copy gửi Zalo
+                          Soi gộp 3–5 đối thủ lấy Ảnh bìa &amp; Hook TikTok
                         </strong>
-                        Hoặc viết lại mô tả &amp; mẫu CSKH 1–2 sao.
+                        Hoặc tối ưu mô tả &amp; xuất link báo cáo công khai.
                       </span>
                     </button>
                   </li>
@@ -883,10 +883,10 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                       <BarChart3 className="h-6 w-6" aria-hidden="true" />
                     </div>
                     <h2 className="text-xl font-bold text-slate-900">
-                      Xem khách hàng đang khen gì, chê gì trong 30 giây
+                      Tìm hàng Win từ nỗi đau đối thủ &amp; chẩn đoán lỗi giảm hoàn hàng
                     </h2>
                     <p className="mt-1.5 text-sm leading-relaxed text-slate-500">
-                      ReviewPulse tự lọc bình luận nhận xu, gom các lỗi khiến shop mất đơn và viết sẵn việc cần sửa. Chọn 1 cách bên dưới để bắt đầu ngay.
+                      ReviewPulse tự lọc review nhận xu, soi gộp 3–5 đối thủ lấy 3 góc ảnh bìa Shopee &amp; 3 hook video TikTok 3 giây, đồng thời chỉ rõ lỗi cần sửa trên sản phẩm của shop bạn.
                     </p>
                   </div>
 
@@ -903,26 +903,44 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                       <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
                     </button>
                     <p className="mt-2 text-center text-xs text-slate-500">
-                      Chạy thử 12 đánh giá mẫu có sẵn — thấy ngay giao diện báo cáo thật mà không cần chuẩn bị file.
+                      Chạy thử 12 đánh giá mẫu có sẵn — thấy ngay Điểm sức khỏe, Top lỗi và nút xuất link công khai.
                     </p>
                   </div>
 
-                  {/* Two secondary paths */}
-                  <div className="mx-auto mt-6 grid max-w-2xl grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  {/* Three secondary paths */}
+                  <div className="mx-auto mt-6 grid max-w-3xl grid-cols-1 gap-3.5 sm:grid-cols-3">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('compare')}
+                      className="flex cursor-pointer items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/50 p-4 text-left transition-colors hover:border-amber-300 hover:bg-amber-50"
+                    >
+                      <span className="mt-0.5 rounded-lg bg-amber-100 p-2 text-amber-800">
+                        <GitCompareArrows className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <div>
+                        <span className="block text-sm font-bold text-slate-900">
+                          Soi gộp 3–5 đối thủ
+                        </span>
+                        <span className="mt-0.5 block text-xs leading-relaxed text-slate-600">
+                          Lấy bảng nhiệt tử huyệt, 3 góc ảnh bìa Shopee &amp; 3 hook TikTok 3 giây.
+                        </span>
+                      </div>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => setActiveTab('ingest')}
-                      className="flex cursor-pointer items-start gap-3.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/40"
+                      className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/40"
                     >
                       <span className="mt-0.5 rounded-lg bg-blue-100 p-2 text-[var(--color-primary)]">
                         <ClipboardList className="h-4 w-4" aria-hidden="true" />
                       </span>
                       <div>
                         <span className="block text-sm font-bold text-slate-900">
-                          Dán nhanh bình luận
+                          Dán bình luận / Tải file
                         </span>
                         <span className="mt-0.5 block text-xs leading-relaxed text-slate-600">
-                          Copy đánh giá từ Shopee, TikTok Shop hoặc tải file CSV / Excel.
+                          Chẩn đoán lỗi 1–2 sao từ CSV, Excel hoặc bình luận copy trực tiếp.
                         </span>
                       </div>
                     </button>
@@ -930,17 +948,17 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                     <button
                       type="button"
                       onClick={() => setActiveTab('extension')}
-                      className="flex cursor-pointer items-start gap-3.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/40"
+                      className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/40"
                     >
                       <span className="mt-0.5 rounded-lg bg-emerald-100 p-2 text-emerald-700">
                         <Chrome className="h-4 w-4" aria-hidden="true" />
                       </span>
                       <div>
                         <span className="block text-sm font-bold text-slate-900">
-                          Cài tiện ích quét trên Shopee / TikTok
+                          Tiện ích quét 1-click
                         </span>
                         <span className="mt-0.5 block text-xs leading-relaxed text-slate-600">
-                          Gom đánh giá 1–5 sao trực tiếp trên trang sản phẩm chỉ bằng 1 bấm.
+                          Gom đánh giá Shopee / TikTok trực tiếp trên trang sản phẩm.
                         </span>
                       </div>
                     </button>

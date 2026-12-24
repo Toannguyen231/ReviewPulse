@@ -269,6 +269,7 @@ export interface MarketPlaybook {
 }
 
 export interface MarketAnalyzeResponse {
+  report_id?: string;
   mode: 'gemini_live' | 'demo_mock';
   mode_note: string;
   model_name: string;
@@ -283,6 +284,99 @@ export interface MarketAnalyzeResponse {
   market_pains: MarketPainRow[];
   market_praises: MarketPraiseRow[];
   playbook: MarketPlaybook;
+}
+
+export type PublicShareKind = 'session' | 'market';
+
+export interface ShareStatusResponse {
+  shared: boolean;
+  kind: PublicShareKind;
+  target_id: string;
+  share_token: string;
+  share_path: string;
+  view_count: number;
+  created_at: string;
+}
+
+export interface PublicReviewItem {
+  rating: number | null;
+  created_at: string;
+  variant: string;
+  comment: string;
+  sentiment: SentimentKey;
+  categories: string[];
+  key_quote: string;
+  summary_point: string;
+}
+
+export interface PublicSessionReport {
+  product_title: string;
+  source_url: string;
+  marketplace_rating?: number | null;
+  marketplace_rating_count?: string;
+  rating_counts?: Record<string, number>;
+  mode: 'gemini_live' | 'demo_mock';
+  kpis: KpiSummary;
+  pain_points: CategoryStat[];
+  praise_points: CategoryStat[];
+  sentiments: SentimentStat[];
+  action_report: ActionReportOutput;
+  reviews: PublicReviewItem[];
+  trends?: TrendAnalysis;
+}
+
+export interface PublicMarketCompetitor {
+  key: string;
+  product_title: string;
+  source_url: string;
+  total_reviews: number;
+  valid_reviews: number;
+  negative_pct: number;
+  health_score: number;
+  top_pain_point: string;
+  top_pain_point_pct: number;
+}
+
+export interface PublicMarketCategoryCell {
+  key: string;
+  product_title: string;
+  count: number;
+  percentage: number;
+}
+
+export interface PublicMarketPainRow {
+  category: string;
+  affected_competitors: number;
+  total_competitors: number;
+  total_mentions: number;
+  market_pct: number;
+  max_competitor_pct: number;
+  quotes: string[];
+  per_competitor: PublicMarketCategoryCell[];
+}
+
+export interface PublicMarketReport {
+  niche_name: string;
+  target_channel: MarketTargetChannel;
+  competitor_count: number;
+  total_reviews: number;
+  total_valid_reviews: number;
+  total_spam_filtered: number;
+  avg_negative_pct: number;
+  competitors: PublicMarketCompetitor[];
+  market_pains: PublicMarketPainRow[];
+  market_praises: MarketPraiseRow[];
+  playbook: MarketPlaybook;
+}
+
+export interface PublicShareResponse {
+  share_token: string;
+  kind: PublicShareKind;
+  is_demo: boolean;
+  shared_at: string;
+  view_count: number;
+  session_report?: PublicSessionReport | null;
+  market_report?: PublicMarketReport | null;
 }
 
 export interface AlertConfigInput {
@@ -387,9 +481,11 @@ export type AnalyzePayload =
   | { kind: 'text'; rawText: string };
 
 export type PlanId = 'free' | 'pro' | 'business';
+export type OrderTarget = 'pro' | 'business' | 'credit_pack';
 export type UserRole = 'user' | 'admin';
 export type OrderStatus = 'pending' | 'approved' | 'rejected';
-export type PromoKind = 'gift_plan' | 'discount_pct';
+export type PromoKind = 'gift_plan' | 'gift_credits' | 'discount_pct';
+export type PromoTarget = 'pro' | 'business' | 'credit_pack' | 'any';
 export type BannerTone = 'info' | 'promo' | 'warning';
 
 export interface BillingSettingsInput {
@@ -399,15 +495,17 @@ export interface BillingSettingsInput {
   account_name: string;
   pro_price_vnd: number;
   business_price_vnd: number;
+  credit_pack_price_vnd: number;
 }
 
 export interface BillingOrderItem {
   order_code: string;
   user_id: string;
   user_email: string;
-  target_plan: 'pro' | 'business';
+  target_plan: OrderTarget;
   amount_vnd: number;
   months: number;
+  credits_granted?: number;
   status: OrderStatus;
   created_at: string;
   processed_at: string;
@@ -423,6 +521,10 @@ export interface BillingOrderItem {
 export interface BillingOverviewResponse extends BillingSettingsInput {
   current_plan: PlanId;
   plan_expires_at: number;
+  credit_balance: number;
+  credit_expires_at: number;
+  credit_pack_credits: number;
+  credit_pack_days: number;
   checkout_available: boolean;
   plans: Record<PlanId, {analysis: number; tools: number; max_reviews: number; max_chars: number}>;
   term_days: number;
@@ -442,6 +544,8 @@ export interface AdminOverviewResponse {
   active_paid_users: number;
   pro_users: number;
   business_users: number;
+  credit_pack_users?: number;
+  credit_pack_revenue_vnd?: number;
   pending_orders: number;
   pending_amount_vnd: number;
   approved_revenue_vnd: number;
@@ -465,6 +569,8 @@ export interface AdminUserItem {
   role: UserRole;
   plan: PlanId;
   plan_expires_at: number;
+  credit_balance?: number;
+  credit_expires_at?: number;
   is_active: boolean;
   created_at: string;
   report_count: number;
@@ -519,6 +625,8 @@ export type OrderDecision =
 export interface AdminUpdateUserInput {
   plan?: PlanId;
   duration_days?: number;
+  add_credits?: number;
+  credit_days?: number;
   is_active?: boolean;
   reset_daily_quota?: boolean;
   admin_note?: string;
@@ -527,8 +635,9 @@ export interface AdminUpdateUserInput {
 export interface PromoCodeCreateInput {
   code: string;
   kind: PromoKind;
-  target_plan: 'pro' | 'business' | 'any';
+  target_plan: PromoTarget;
   duration_days: number;
+  credit_amount?: number;
   discount_pct: number;
   max_uses: number;
   valid_days: number;
@@ -538,8 +647,9 @@ export interface PromoCodeCreateInput {
 export interface PromoCodeItem {
   code: string;
   kind: PromoKind;
-  target_plan: 'pro' | 'business' | 'any';
+  target_plan: PromoTarget;
   duration_days: number;
+  credit_amount?: number;
   discount_pct: number;
   max_uses: number;
   used_count: number;
@@ -552,17 +662,22 @@ export interface PromoCodeItem {
 export interface PromoPreviewResponse {
   code: string;
   kind: PromoKind;
-  target_plan: 'pro' | 'business' | 'any';
+  target_plan: PromoTarget;
   duration_days: number;
+  credit_amount?: number;
   discount_pct: number;
   description: string;
 }
 
 export interface RedeemCodeResponse {
   code: string;
-  activated_plan: 'pro' | 'business';
+  kind?: 'gift_plan' | 'gift_credits';
+  activated_plan: PlanId;
   duration_days: number;
   plan_expires_at: number;
+  credits_added?: number;
+  credit_balance?: number;
+  credit_expires_at?: number;
   message: string;
 }
 
@@ -597,6 +712,8 @@ export interface AccountProfile {
   role: UserRole;
   plan: PlanId;
   plan_expires_at: number;
+  credit_balance?: number;
+  credit_expires_at?: number;
   auth_provider: 'password' | 'google';
   reports_count: number;
   active_sessions_count: number;

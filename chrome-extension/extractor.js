@@ -2,9 +2,13 @@
   const REVIEW_SELECTORS = [
     '[data-rp-review]',
     '.shopee-product-rating',
+    '[class*="shopee-product-rating__main"]',
     '[class*="product-rating__main"]',
+    '[data-sqe="rating"]',
     '[data-cmtid]',
     '[data-e2e*="review-item"]',
+    '[data-testid*="review"]',
+    '[class*="review-list-item"]',
     '[class*="review-comment"]',
     '.mod-reviews .item',
     '[itemprop="review"]',
@@ -506,19 +510,22 @@
   function extractFromSelection() {
     const sel = window.getSelection();
     const raw = sel ? sel.toString().trim() : '';
-    if (raw.length < 20) return null;
+    if (raw.length < 12) return null;
     const lines = raw
-      .split(/\n+/)
+      .split(/\r?\n+/)
       .map((l) => cleanText(l))
-      .filter((l) => l.length > 0);
+      .filter((l) => l.length >= 3 && !NOISE_PATTERNS.some((re) => re.test(l)) && !/^\d{1,3}$/.test(l));
     if (lines.length === 0) return null;
-    return lines.map((line) => ({
-      rating: null,
-      author: '',
-      created_at: '',
-      variant: '',
-      comment: line,
-    }));
+    return lines.map((line) => {
+      const starPrefix = line.match(/^\[\s*([1-5])\s*sao\s*\]\s*(.+)$/i);
+      return {
+        rating: starPrefix ? Number(starPrefix[1]) : null,
+        author: '',
+        created_at: '',
+        variant: '',
+        comment: starPrefix ? cleanText(starPrefix[2]) : line,
+      };
+    });
   }
 
   function extractStructured() {
@@ -586,6 +593,8 @@
       ...marketMeta,
       extractionMode: 'structured',
       reviews: [],
+      fallbackHint:
+        'Chưa đọc được đánh giá trên trang (0 review). Cách 1: cuộn xuống mục Đánh giá để sàn tải bình luận. Cách 2 (dự phòng khi sàn đổi giao diện): dùng chuột bôi đen danh sách bình luận rồi bấm Gom.',
     };
   }
 

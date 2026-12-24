@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Coins,
   Copy,
   CreditCard,
   Download,
@@ -32,15 +33,24 @@ import {
 import type {
   BillingOrderItem,
   BillingOverviewResponse,
+  OrderTarget,
   PlanId,
   PromoPreviewResponse,
 } from '../types';
-import { currency, errorText, localTime, orderState, planName } from '../utils/billing';
+import {
+  currency,
+  errorText,
+  localTime,
+  orderState,
+  orderSummaryLabel,
+  planName,
+} from '../utils/billing';
 import { buildVietQrPayload } from '../utils/vietqr';
 import { type ConfirmDetailRow, useUiFeedback } from './UiFeedback';
 
 const plans: PlanId[] = ['free', 'pro', 'business'];
 const cycleOptions = [1, 3, 6, 12] as const;
+const creditPackOptions = [1, 2, 3] as const;
 
 const PLAN_PRESENTATION: Record<
   PlanId,
@@ -173,15 +183,15 @@ function TransferInstructions({ order }: { order: BillingOrderItem }) {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-bold text-slate-900 sm:text-base">
-                Quét mã VietQR kích hoạt gói {planName[order.target_plan]}
+                Quét mã VietQR kích hoạt {orderSummaryLabel(order)}
               </h2>
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-900">
                 <Clock size={12} aria-hidden="true" /> Đang chờ đối soát
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-600">
-              Mã đơn <strong className="font-mono-num text-slate-900">{order.order_code}</strong> · Chu kỳ{' '}
-              {order.months} tháng
+              Mã đơn <strong className="font-mono-num text-slate-900">{order.order_code}</strong> ·{' '}
+              {orderSummaryLabel(order)}
             </p>
           </div>
         </div>
@@ -349,6 +359,7 @@ export function BillingView() {
   const { confirm, toast } = useUiFeedback();
   const [data, setData] = useState<BillingOverviewResponse | null>(null);
   const [months, setMonths] = useState<number>(1);
+  const [creditPacks, setCreditPacks] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
@@ -430,17 +441,42 @@ export function BillingView() {
         setActiveVoucher(null);
         toast.success('Kích hoạt Giftcode thành công!', redeemed.message);
         await refresh(false);
+      } else if (preview.kind === 'gift_credits') {
+        const credits = preview.credit_amount ?? 0;
+        const accepted = await confirm({
+          tone: 'success',
+          title: `Nhận lượt từ Giftcode ${preview.code}`,
+          description:
+            'Mã quà tặng cộng lượt hợp lệ! Lượt sẽ được cộng trực tiếp vào Ví Lượt Mua Lẻ của shop và tự động dùng khi hết hạn mức ngày.',
+          details: [
+            { label: 'Mã quà tặng', value: preview.code, mono: true },
+            { label: 'Số lượt cộng thêm', value: `+${credits} lượt phân tích & công cụ`, mono: true },
+            { label: 'Hạn sử dụng lượt', value: `${preview.duration_days} ngày`, mono: true },
+            { label: 'Chi phí thanh toán', value: '0 đ (Miễn phí)', mono: true, highlight: true },
+          ],
+          confirmLabel: `Nhận +${credits} lượt ngay`,
+          cancelLabel: 'Để sau',
+        });
+        if (!accepted) return;
+
+        const redeemed = await redeemGiftCode(preview.code);
+        setPromoInput('');
+        setActiveVoucher(null);
+        toast.success('Đã cộng lượt vào tài khoản!', redeemed.message);
+        await refresh(false);
       } else {
         setActiveVoucher(preview);
         const scopeLabel =
           preview.target_plan === 'any'
-            ? 'Pro & Business'
-            : preview.target_plan === 'business'
-              ? 'Business'
-              : 'Pro';
+            ? 'Gói Lẻ, Pro & Business'
+            : preview.target_plan === 'credit_pack'
+              ? 'Gói Lẻ theo lượt'
+              : preview.target_plan === 'business'
+                ? 'Business'
+                : 'Pro';
         toast.success(
           `Đã áp dụng mã giảm ${preview.discount_pct}% (${preview.code})`,
-          `Áp dụng cho gói ${scopeLabel}. Giá ưu đãi đã được cập nhật trực tiếp bên dưới.`,
+          `Áp dụng cho ${scopeLabel}. Giá ưu đãi đã được cập nhật trực tiếp bên dưới.`,
         );
       }
     } catch (err) {
@@ -482,40 +518,80 @@ export function BillingView() {
     return { remainingProDays, convertedBizDays };
   }
 
-  async function order(target: 'pro' | 'business', amount: number, promoCode: string, discountVnd: number) {
+  function calcCreditPackQuote(unitPrice: number, qty: number) {
+    const baseTotal = unitPrice * qty;
+    if (
+      !activeVoucher ||
+      activeVoucher.kind !== 'discount_pct' ||
+      (activeVoucher.target_plan !== 'any' && activeVoucher.target_plan !== 'credit_pack')
+    ) {
+      return { baseTotal, finalTotal: baseTotal, discountVnd: 0, promoCode: '' };
+    }
+    const discountVnd = Math.floor((baseTotal * activeVoucher.discount_pct) / 100);
+    const finalTotal = Math.max(10_000, baseTotal - discountVnd);
+    return {
+      baseTotal,
+      finalTotal,
+      discountVnd: baseTotal - finalTotal,
+      promoCode: activeVoucher.code,
+    };
+  }
+
+  async function order(
+    target: OrderTarget,
+    quantity: number,
+    amount: number,
+    promoCode: string,
+    discountVnd: number,
+  ) {
     if (pending || !data?.checkout_available || creating || loading) return;
-    const cap = data.plans[target];
-    const isUpgradeFromPro = data.current_plan === 'pro' && target === 'business';
+    const isCreditPack = target === 'credit_pack';
+    const totalCredits = quantity * (data.credit_pack_credits || 30);
+    const cap = isCreditPack ? data.plans.pro : data.plans[target];
+    const isUpgradeFromPro = !isCreditPack && data.current_plan === 'pro' && target === 'business';
     const { remainingProDays, convertedBizDays } = isUpgradeFromPro
       ? calcProProration()
       : { remainingProDays: 0, convertedBizDays: 0 };
-    const newTermDays = months * data.term_days;
-    const details: ConfirmDetailRow[] = [
-      { label: 'Gói dịch vụ', value: `Gói ${planName[target]}` },
-      {
-        label: 'Thời hạn đăng ký mới',
-        value: `${months} tháng (${newTermDays} ngày)`,
-        mono: true,
-      },
-      ...(isUpgradeFromPro && convertedBizDays > 0
-        ? [
-            {
-              label: 'Quy đổi từ gói Pro còn dư',
-              value: `+${convertedBizDays} ngày (từ ~${remainingProDays} ngày Pro)`,
-              mono: true,
-            },
-            {
-              label: 'Tổng hạn Business dự kiến',
-              value: `${newTermDays + convertedBizDays} ngày`,
-              mono: true,
-            },
-          ]
-        : []),
-      {
-        label: 'Hạn mức mỗi ngày',
-        value: `${cap.analysis} báo cáo · ${cap.tools} lượt Soi ảnh & Viết mô tả`,
-      },
-    ];
+    const newTermDays = quantity * data.term_days;
+    const details: ConfirmDetailRow[] = isCreditPack
+      ? [
+          { label: 'Sản phẩm', value: `Gói Lẻ ${totalCredits} lượt (${quantity} gói)` },
+          {
+            label: 'Hạn sử dụng lượt',
+            value: `${data.credit_pack_days || 180} ngày (không mất lượt theo tháng)`,
+            mono: true,
+          },
+          {
+            label: 'Độ sâu phân tích',
+            value: `Tối đa ${cap.max_reviews} review hợp lệ / báo cáo · Dùng cho cả phân tích & công cụ`,
+          },
+        ]
+      : [
+          { label: 'Gói dịch vụ', value: `Gói ${planName[target]}` },
+          {
+            label: 'Thời hạn đăng ký mới',
+            value: `${quantity} tháng (${newTermDays} ngày)`,
+            mono: true,
+          },
+          ...(isUpgradeFromPro && convertedBizDays > 0
+            ? [
+                {
+                  label: 'Quy đổi từ gói Pro còn dư',
+                  value: `+${convertedBizDays} ngày (từ ~${remainingProDays} ngày Pro)`,
+                  mono: true,
+                },
+                {
+                  label: 'Tổng hạn Business dự kiến',
+                  value: `${newTermDays + convertedBizDays} ngày`,
+                  mono: true,
+                },
+              ]
+            : []),
+          {
+            label: 'Hạn mức mỗi ngày',
+            value: `${cap.analysis} báo cáo · ${cap.tools} lượt Soi đối thủ, Soi ảnh & Viết mô tả`,
+          },
+        ];
     if (promoCode && discountVnd > 0) {
       details.push({
         label: `Mã ưu đãi (${promoCode})`,
@@ -532,10 +608,14 @@ export function BillingView() {
 
     const accepted = await confirm({
       tone: 'primary',
-      title: `Xác nhận tạo đơn nâng cấp ${planName[target]}`,
-      description: isUpgradeFromPro
-        ? 'Tài khoản sẽ chuyển lên Business ngay khi đối soát xong. Số ngày gói Pro còn dư được tự động quy đổi theo tỷ lệ giá và cộng thêm vào hạn mới.'
-        : 'Hệ thống sẽ cấp một mã đơn chuyển khoản riêng cho shop của bạn. Gói mua trả trước theo chu kỳ, không tự động trừ tiền thẻ.',
+      title: isCreditPack
+        ? `Xác nhận mua Gói Lẻ ${totalCredits} lượt`
+        : `Xác nhận tạo đơn nâng cấp ${planName[target]}`,
+      description: isCreditPack
+        ? 'Thanh toán 1 lần qua VietQR, không đăng ký định kỳ. Lượt sẽ tự động cộng dồn vào ví khi quản trị viên đối soát xong và chỉ trừ khi shop dùng hết lượt miễn phí theo chu kỳ.'
+        : isUpgradeFromPro
+          ? 'Tài khoản sẽ chuyển lên Business ngay khi đối soát xong. Số ngày gói Pro còn dư được tự động quy đổi theo tỷ lệ giá và cộng thêm vào hạn mới.'
+          : 'Hệ thống sẽ cấp một mã đơn chuyển khoản riêng cho shop của bạn. Gói mua trả trước theo chu kỳ, không tự động trừ tiền thẻ.',
       details,
       footnote:
         'Sau khi bấm Tạo đơn, mã VietQR động và thông tin đối chiếu sẽ hiển thị ngay trên màn hình này.',
@@ -548,7 +628,7 @@ export function BillingView() {
     setError('');
     const id = ++requestId.current;
     try {
-      const next = await createUpgradeOrder(target, months, amount, promoCode);
+      const next = await createUpgradeOrder(target, quantity, amount, promoCode);
       if (id !== requestId.current) return;
       setActiveVoucher(null);
       setPromoInput('');
@@ -562,7 +642,7 @@ export function BillingView() {
       if (id !== requestId.current) return;
       const msg = errorText(err);
       setError(msg + ' Hãy bấm Cập nhật trạng thái để kiểm tra đơn trước khi tạo lại.');
-      toast.error('Không thể tạo đơn nâng cấp', msg);
+      toast.error('Không thể tạo đơn thanh toán', msg);
     } finally {
       if (id === requestId.current) setCreating(false);
     }
@@ -625,9 +705,9 @@ export function BillingView() {
                         <strong className="font-mono-num text-slate-900">
                           {currentCaps.analysis}
                         </strong>{' '}
-                        báo cáo/ngày &{' '}
+                        {data.current_plan === 'free' ? 'báo cáo / 7 ngày' : 'báo cáo / ngày'} &amp;{' '}
                         <strong className="font-mono-num text-slate-900">{currentCaps.tools}</strong>{' '}
-                        lượt Soi ảnh & Viết mô tả
+                        lượt Soi đối thủ, ảnh &amp; SEO
                       </span>
                     </>
                   )}
@@ -636,15 +716,36 @@ export function BillingView() {
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={loading || creating}
-            onClick={() => void refresh(true)}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-60"
-          >
-            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
-            <span>Đồng bộ trạng thái</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {data && (
+              <div className="flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2">
+                <Coins className="h-5 w-5 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+                <div>
+                  <p className="text-[10px] font-bold tracking-wider text-slate-600 uppercase">
+                    Ví Lượt Mua Lẻ
+                  </p>
+                  <p className="font-mono-num text-sm font-extrabold text-slate-900">
+                    {data.credit_balance} lượt
+                    {data.credit_balance > 0 && data.credit_expires_at > 0 && (
+                      <span className="ml-1.5 font-sans text-[11px] font-medium text-slate-600">
+                        · HSD {localTime(data.credit_expires_at)}
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={loading || creating}
+              onClick={() => void refresh(true)}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-60"
+            >
+              <RefreshCw size={15} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+              <span>Đồng bộ trạng thái</span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -769,15 +870,171 @@ export function BillingView() {
             ))
           )}
 
+          {/* SPOTLIGHT: Credit Pack 99.000đ / 30 lượt / 180 ngày */}
+          {(() => {
+            const packPrice = data.credit_pack_price_vnd || 99000;
+            const packCredits = data.credit_pack_credits || 30;
+            const packDays = data.credit_pack_days || 180;
+            const totalCredits = creditPacks * packCredits;
+            const packQuote = calcCreditPackQuote(packPrice, creditPacks);
+            const perTurnVnd = Math.round(packQuote.finalTotal / Math.max(1, totalCredits));
+            const packAllowed = !pending && data.checkout_available;
+
+            return (
+              <section
+                aria-label="Gói Lẻ theo lượt dùng 6 tháng không thuê bao"
+                className="overflow-hidden rounded-2xl border-2 border-[var(--color-primary)] bg-white shadow-md"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--color-primary)] px-5 py-2 text-xs font-bold text-white">
+                  <span className="inline-flex items-center gap-1.5 uppercase tracking-wide">
+                    <Sparkles size={14} aria-hidden="true" />
+                    <span>Gói Lẻ Theo Lượt · Đề xuất dùng thử đầu tiên</span>
+                  </span>
+                  <span className="rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-extrabold text-slate-950">
+                    Không thuê bao tháng · Dùng trọn 6 tháng ({packDays} ngày)
+                  </span>
+                </div>
+
+                <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-12 lg:items-center">
+                  <div className="space-y-3 lg:col-span-7">
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-[var(--color-primary)]">
+                        <Coins size={22} aria-hidden="true" />
+                      </span>
+                      <div>
+                        <h2 className="text-lg font-extrabold text-slate-900 sm:text-xl">
+                          Gói Lẻ {packCredits} Lượt — {currency(packPrice)}
+                        </h2>
+                        <p className="mt-0.5 text-xs leading-relaxed text-slate-600 sm:text-sm">
+                          Mua 1 lần qua VietQR, <strong>không lo phí thuê bao hàng tháng</strong> và <strong>không mất lượt nếu tháng này ít quét</strong>. Rất phù hợp chủ shop tìm hàng win, soi 3–5 đối thủ hoặc KOC cần lấy kịch bản theo đợt.
+                        </p>
+                      </div>
+                    </div>
+
+                    <ul className="grid grid-cols-1 gap-2 pt-1 text-xs text-slate-700 sm:grid-cols-2 sm:text-sm">
+                      <li className="flex items-start gap-2">
+                        <Check className="mt-0.5 size-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                        <span>
+                          <strong className="font-mono-num text-slate-900">{totalCredits} lượt</strong> dùng cho cả phân tích review, soi gộp 3–5 đối thủ, soi ảnh &amp; viết mô tả
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <Check className="mt-0.5 size-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                        <span>
+                          Hạn dùng <strong className="font-mono-num text-slate-900">{packDays} ngày</strong> — dùng hết lượt miễn phí (7 ngày với Free) mới tự trừ vào ví lượt lẻ
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <Check className="mt-0.5 size-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                        <span>
+                          Mở khóa quét sâu <strong className="font-mono-num text-slate-900">{data.plans.pro.max_reviews} review</strong> hợp lệ / báo cáo (ngang gói Pro)
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <Check className="mt-0.5 size-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                        <span>
+                          Phân tích lỗi / gián đoạn tự động <strong>hoàn lượt 100%</strong>, không bao giờ trừ nhầm
+                        </span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-xl border border-blue-100 bg-slate-50/90 p-4 lg:col-span-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">Chọn số gói muốn nạp</span>
+                      <span className="font-mono-num rounded bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-[var(--color-primary)]">
+                        ~{currency(perTurnVnd)}/lượt
+                      </span>
+                    </div>
+
+                    <div
+                      role="group"
+                      aria-label="Chọn số gói lượt mua lẻ"
+                      className="mt-2.5 grid grid-cols-3 gap-1.5"
+                    >
+                      {creditPackOptions.map((qty) => {
+                        const active = creditPacks === qty;
+                        return (
+                          <button
+                            key={qty}
+                            type="button"
+                            disabled={creating || !!pending}
+                            aria-pressed={active}
+                            onClick={() => setCreditPacks(qty)}
+                            className={`cursor-pointer rounded-lg border px-2 py-2 text-center transition-all disabled:opacity-60 ${
+                              active
+                                ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-white shadow-xs'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300'
+                            }`}
+                          >
+                            <span className="font-mono-num block text-xs font-extrabold">
+                              {qty * packCredits} lượt
+                            </span>
+                            <span className={`block text-[10px] ${active ? 'text-blue-100' : 'text-slate-500'}`}>
+                              {qty} gói
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-3.5 flex items-baseline justify-between border-t border-slate-200 pt-3">
+                      <span className="text-xs font-medium text-slate-600">
+                        Thanh toán 1 lần (VietQR)
+                      </span>
+                      <div className="text-right">
+                        {packQuote.discountVnd > 0 && (
+                          <span className="font-mono-num mr-1.5 text-xs text-slate-400 line-through">
+                            {currency(packQuote.baseTotal)}
+                          </span>
+                        )}
+                        <strong className="font-mono-num text-xl font-extrabold text-[var(--color-primary)]">
+                          {currency(packQuote.finalTotal)}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!packAllowed || creating || loading}
+                      onClick={() =>
+                        void order(
+                          'credit_pack',
+                          creditPacks,
+                          packQuote.finalTotal,
+                          packQuote.promoCode,
+                          packQuote.discountVnd,
+                        )
+                      }
+                      className="mt-3 inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--color-primary)] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-blue-900 disabled:cursor-default disabled:bg-slate-200 disabled:text-slate-500"
+                    >
+                      {creating && packAllowed ? (
+                        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                      ) : null}
+                      <span>
+                        {!data.checkout_available
+                          ? 'Đang tạm khóa đặt mua'
+                          : pending
+                            ? 'Đang có đơn chờ đối soát'
+                            : `Mua Gói Lẻ ${totalCredits} lượt ngay`}
+                      </span>
+                      {packAllowed && !creating && <ArrowRight className="size-4" aria-hidden="true" />}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+
           {/* Pricing Section with Interactive Segmented Cycle Selector */}
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-                  Chọn gói phù hợp với quy mô gian hàng
+                  Hoặc chọn Gói Thuê bao tháng (dành cho shop quét hàng ngày)
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Mọi gói đều bao gồm Tiện ích trình duyệt (Edge / Chrome) quét đánh giá, bộ lọc bình luận nhận xu và cảnh báo Telegram.
+                  Mọi gói đều bao gồm Tiện ích trình duyệt (Edge / Chrome), lọc rác nhận xu, xuất link báo cáo công khai và cảnh báo Telegram.
                 </p>
               </div>
 
@@ -913,11 +1170,19 @@ export function BillingView() {
                           />
                           <span>
                             <strong className="font-mono-num text-slate-900">{cap.analysis}</strong>{' '}
-                            lượt phân tích đánh giá / ngày
-                            {plan !== 'free' && freeCap.analysis > 0 && (
-                              <span className="ml-1.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
-                                {(cap.analysis / freeCap.analysis).toFixed(1).replace('.0', '')}x
+                            {plan === 'free'
+                              ? 'lượt phân tích đánh giá / 7 ngày'
+                              : 'lượt phân tích đánh giá / ngày'}
+                            {plan === 'free' ? (
+                              <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                                Cấp mới Thứ 2
                               </span>
+                            ) : (
+                              freeCap.analysis > 0 && (
+                                <span className="ml-1.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                                  Cấp mỗi ngày
+                                </span>
+                              )
                             )}
                           </span>
                         </li>
@@ -928,7 +1193,9 @@ export function BillingView() {
                           />
                           <span>
                             <strong className="font-mono-num text-slate-900">{cap.tools}</strong>{' '}
-                            lượt Soi ảnh lỗi & Viết lại mô tả SEO / ngày
+                            {plan === 'free'
+                              ? 'lượt Soi đối thủ, ảnh lỗi & SEO / 7 ngày'
+                              : 'lượt Soi đối thủ, ảnh lỗi & SEO / ngày'}
                           </span>
                         </li>
                         <li className="flex items-start gap-2.5">
@@ -1003,7 +1270,7 @@ export function BillingView() {
                         disabled={!allowed || creating || loading}
                         onClick={() =>
                           plan !== 'free' &&
-                          void order(plan, quote.finalTotal, quote.promoCode, quote.discountVnd)
+                          void order(plan, months, quote.finalTotal, quote.promoCode, quote.discountVnd)
                         }
                         className={`inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold transition-all sm:text-sm ${
                           !allowed
@@ -1026,7 +1293,7 @@ export function BillingView() {
             </div>
 
             <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3 text-xs leading-relaxed text-slate-600">
-              <strong>Chính sách minh bạch:</strong> Gói tính theo chu kỳ {data.term_days} ngày/tháng, không tự động trừ tiền gia hạn. Gia hạn cùng gói được cộng dồn trực tiếp vào ngày hết hạn hiện tại; nâng cấp từ Pro lên Business sẽ tự động quy đổi số ngày Pro còn dư theo tỷ lệ giá. Hạn mức ngày tự cấp mới lúc <strong>00:00 (UTC+7)</strong>; khi hết lượt ngày, bạn vẫn tiếp tục phân tích được bằng Bộ phân tích tiêu chuẩn miễn phí.
+              <strong>Chính sách minh bạch:</strong> Gói tháng tính theo chu kỳ {data.term_days} ngày, không tự động trừ tiền gia hạn. Gia hạn cùng gói được cộng dồn trực tiếp vào ngày hết hạn hiện tại; nâng cấp từ Pro lên Business sẽ tự động quy đổi số ngày Pro còn dư theo tỷ lệ giá. Gói Miễn phí cấp mới theo chu kỳ <strong>7 ngày vào 00:00 Thứ 2 (UTC+7)</strong>; gói Pro/Business cấp mới hằng ngày lúc <strong>00:00 (UTC+7)</strong>; khi hết lượt AI, hệ thống tự trừ vào Gói Lẻ (nếu có) hoặc chuyển sang Bộ phân tích tiêu chuẩn miễn phí.
             </div>
           </section>
 
@@ -1053,7 +1320,7 @@ export function BillingView() {
                       <p className="text-xs text-slate-500">{localTime(orderItem.created_at)}</p>
                     </div>
                     <span className="text-xs font-semibold text-slate-700 sm:text-sm">
-                      Gói {planName[orderItem.target_plan]} · {orderItem.months} tháng
+                      {orderSummaryLabel(orderItem)}
                       {orderItem.promo_code ? ` (Mã ${orderItem.promo_code})` : ''}
                     </span>
                     <strong className="font-mono-num text-slate-900">

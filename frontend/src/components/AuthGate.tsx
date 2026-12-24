@@ -37,6 +37,7 @@ import type { PlatformChoice } from '../types';
 import { evaluatePasswordStrength, generateStrongPassword } from '../utils/password';
 import { LandingPage } from './LandingPage';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
+import { PublicReportView } from './PublicReportView';
 
 const PLATFORM_CHOICES: PlatformChoice[] = ['Shopee', 'TikTok Shop', 'Lazada', 'Tiki', 'Đa sàn'];
 
@@ -84,6 +85,13 @@ interface AuthGateProps {
 type AuthMode = 'login' | 'register' | 'reset';
 type GateView = 'landing' | 'auth';
 
+function extractShareToken(pathname: string): string | null {
+  const normalized = pathname.replace(/\/+$/, '');
+  if (normalized === '/demo') return 'demo';
+  const match = pathname.match(/^\/share\/([A-Za-z0-9_-]{8,80})\/?$/);
+  return match ? match[1] : null;
+}
+
 function resolveInitialGate(): { view: GateView; mode: AuthMode } {
   const params = new URLSearchParams(window.location.search);
   const path = window.location.pathname.replace(/\/+$/, '');
@@ -127,6 +135,9 @@ function writeCachedProviders(data: AuthProviders): void {
 
 export function AuthGate({ children }: AuthGateProps) {
   const initialGate = resolveInitialGate();
+  const [shareToken, setShareToken] = useState<string | null>(() =>
+    extractShareToken(window.location.pathname),
+  );
   const [session, setSession] = useState<LoginSession | null>(null);
   const [checking, setChecking] = useState(() => Boolean(savedSession()));
   const [providers, setProviders] = useState<AuthProviders | null>(() => readCachedProviders());
@@ -185,9 +196,13 @@ export function AuthGate({ children }: AuthGateProps) {
       if (active) setSession(savedSession());
     };
     const handlePopState = () => {
-      const next = resolveInitialGate();
-      setView(next.view);
-      setMode(next.mode);
+      const token = extractShareToken(window.location.pathname);
+      setShareToken(token);
+      if (!token) {
+        const next = resolveInitialGate();
+        setView(next.view);
+        setMode(next.mode);
+      }
     };
     window.addEventListener(sessionExpired, expire);
     window.addEventListener(sessionUpdated, syncSession);
@@ -331,7 +346,16 @@ export function AuthGate({ children }: AuthGateProps) {
     }
   };
 
+  const openPublicDemo = () => {
+    setShareToken('demo');
+    if (window.location.pathname !== '/demo') {
+      window.history.pushState(null, '', '/demo');
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
   const openAuth = (nextMode: 'login' | 'register') => {
+    setShareToken(null);
     setView('auth');
     setMode(nextMode);
     setOtpCooldown(0);
@@ -349,6 +373,7 @@ export function AuthGate({ children }: AuthGateProps) {
   };
 
   const openLanding = () => {
+    setShareToken(null);
     setView('landing');
     setErrorMessage('');
     setInfoMessage('');
@@ -498,6 +523,31 @@ export function AuthGate({ children }: AuthGateProps) {
     }
   }
 
+  if (shareToken) {
+    return (
+      <PublicReportView
+        token={shareToken}
+        isSignedIn={Boolean(session)}
+        onStartFree={() => {
+          if (session) {
+            setShareToken(null);
+            window.history.pushState(null, '', '/');
+          } else {
+            openAuth('register');
+          }
+        }}
+        onGoHome={() => {
+          if (session) {
+            setShareToken(null);
+            window.history.pushState(null, '', '/');
+          } else {
+            openLanding();
+          }
+        }}
+      />
+    );
+  }
+
   if (checking) {
     return (
       <div
@@ -519,7 +569,7 @@ export function AuthGate({ children }: AuthGateProps) {
   if (session) return children(session.user, signOut);
 
   if (view === 'landing') {
-    return <LandingPage onOpenAuth={openAuth} />;
+    return <LandingPage onOpenAuth={openAuth} onOpenPublicDemo={openPublicDemo} />;
   }
 
   const registering = mode === 'register';
@@ -572,10 +622,10 @@ export function AuthGate({ children }: AuthGateProps) {
                 registering ? 'text-2xl' : 'text-3xl'
               }`}
             >
-              Biến hàng nghìn đánh giá sàn TMĐT thành kế hoạch tăng tỷ lệ chốt đơn
+              Tìm hàng Win từ nỗi đau đối thủ &amp; giảm hoàn hàng từ đánh giá thật
             </h2>
             <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
-              Dành cho chủ shop Shopee &amp; TikTok Shop: tự động loại bỏ bình luận nhận xu, bóc tách chính xác lỗi khiến khách chê và đối chiếu điểm yếu đối thủ chỉ trong 1 phút.
+              Dành cho chủ shop Shopee / TikTok Shop, team tìm hàng nhập và KOC/Affiliate: quét 3–5 đối thủ lấy ngay 3 góc ảnh bìa Shopee &amp; 3 hook TikTok 3 giây, đồng thời chẩn đoán lỗi 1–2 sao chính xác.
             </p>
 
             <div className="mt-5 overflow-hidden rounded-2xl border border-blue-100 bg-white p-2 shadow-xs">
@@ -615,10 +665,10 @@ export function AuthGate({ children }: AuthGateProps) {
               <TrendingUp className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
               <div>
                 <p className={`${registering ? '' : 'mt-2 '}text-xs font-bold text-slate-900`}>
-                  Soi điểm yếu đối thủ
+                  Soi gộp 3–5 đối thủ
                 </p>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
-                  So sánh đối đầu 2 sản phẩm để biết điểm nào cần đánh mạnh.
+                  Tìm tử huyệt ngành, xuất 3 góc ảnh bìa Shopee &amp; 3 hook TikTok 3 giây.
                 </p>
               </div>
             </li>
@@ -719,8 +769,8 @@ export function AuthGate({ children }: AuthGateProps) {
                 : resetting
                   ? 'Nhận mã xác thực 6 chữ số qua email để đặt lại mật khẩu mới.'
                   : registering
-                    ? 'Thiết lập thông tin gian hàng để cá nhân hóa báo cáo và nhận ngay 5 lượt phân tích miễn phí mỗi ngày.'
-                    : 'Mở kho báo cáo đánh giá, so sánh đối thủ và công cụ tối ưu của shop.'}
+                    ? 'Thiết lập hồ sơ gian hàng để bắt đầu miễn phí 3 lượt phân tích / 7 ngày — hoặc nạp Gói Lẻ 99k/30 lượt dùng 6 tháng không thuê bao.'
+                    : 'Mở kho báo cáo đánh giá, soi gộp 3–5 đối thủ và công cụ tối ưu của shop.'}
             </p>
 
             {providersFailed && (

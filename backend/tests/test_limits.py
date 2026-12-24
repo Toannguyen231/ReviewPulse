@@ -57,15 +57,17 @@ def report(client, kind, raw=REVIEW):
     return res.json()
 
 
-def test_reports_share_five_across_batches_endpoints_and_sessions(client, live):
-    assert quota(client)["analysis"] == {"limit": 5, "used": 0, "remaining": 5}
+def test_reports_share_three_weekly_across_batches_endpoints_and_sessions(client, live):
+    q0 = quota(client)
+    assert q0["reset_period"] == "weekly"
+    assert q0["analysis"] == {"limit": 3, "used": 0, "remaining": 3}
     batch = "\n".join(f"{REVIEW} Đơn {i}" for i in range(ai_service.BATCH_SIZE + 1))
     first = report(client, "sync", batch)
     assert first["mode"] == "gemini_live" and first["batch_count"] == 2
-    assert quota(client)["analysis"]["remaining"] == 4
+    assert quota(client)["analysis"]["remaining"] == 2
     assert client.delete("/api/sessions/" + first["session_id"]).status_code == 200
-    for kind in ("extension", "stream", "sync", "extension"):
-        assert report(client, kind)["mode"] == "gemini_live"
+    assert report(client, "extension")["mode"] == "gemini_live"
+    assert report(client, "sync")["mode"] == "gemini_live"
 
     login = client.post("/api/auth/login", json={
         "email": "shop@example.com", "password": "LocalTest!Pass2026",
@@ -76,13 +78,13 @@ def test_reports_share_five_across_batches_endpoints_and_sessions(client, live):
         result = report(client, kind)
         assert result["mode"] == "demo_mock" and "hết lượt" in result["mode_note"]
         assert result["kpis"]["valid_reviews"] == 1
-    assert live["classify_batch"].call_count == 6
-    assert live["generate_action_report"].call_count == 5
-    assert quota(client)["analysis"] == {"limit": 5, "used": 5, "remaining": 0}
-    assert quota(client)["tools"]["remaining"] == 3
+    assert live["classify_batch"].call_count == 4
+    assert live["generate_action_report"].call_count == 3
+    assert quota(client)["analysis"] == {"limit": 3, "used": 3, "remaining": 0}
+    assert quota(client)["tools"]["remaining"] == 2
 
 
-def test_vision_listing_share_three_and_preserve_python_results(client, live):
+def test_vision_listing_share_two_weekly_and_preserve_python_results(client, live):
     def vision():
         return client.post("/api/vision/analyze", data=SAMPLE).json()
 
@@ -90,20 +92,19 @@ def test_vision_listing_share_three_and_preserve_python_results(client, live):
         return client.post("/api/listing/rewrite", json=LISTING).json()
 
     assert vision()["mode"] == "gemini_live"
-    assert quota(client)["tools"]["remaining"] == 2
-    assert listing()["mode"] == vision()["mode"] == "gemini_live"
-    assert quota(client)["tools"] == {"limit": 3, "used": 3, "remaining": 0}
+    assert listing()["mode"] == "gemini_live"
+    assert quota(client)["tools"] == {"limit": 2, "used": 2, "remaining": 0}
     a, b = vision(), listing()
     for result in (a, b):
         assert result["mode"] == "demo_mock" and "hết lượt" in result["mode_note"]
     assert sum(a["defect_counts"].values()) == len(a["findings"]) > 0
     assert b["rewrite"]["after_score"] > b["rewrite"]["before_score"]
-    assert live["analyze_vision"].call_count == 2
+    assert live["analyze_vision"].call_count == 1
     assert live["rewrite_listing"].call_count == 1
     assert report(client, "sync")["mode"] == "gemini_live"
 
 
-def test_independent_shops_and_vietnam_midnight(client, live, clock):
+def test_independent_shops_weekly_free_monday_reset_and_daily_pro_midnight(client, live, clock):
     sid = report(client, "sync")["session_id"]
     client.post("/api/listing/rewrite", json=LISTING)
     with TestClient(app) as other:
@@ -112,16 +113,37 @@ def test_independent_shops_and_vietnam_midnight(client, live, clock):
         }).json()["access_token"]
         other.headers["Authorization"] = "Bearer " + token
         assert other.post("/api/listing/rewrite", json={"session_id": sid}).status_code == 404
-        assert quota(other)["analysis"]["remaining"] == 5
-        assert quota(other)["tools"]["remaining"] == 3
-    used = quota(client)
-    assert used["analysis"]["remaining"] == 4 and used["tools"]["remaining"] == 2
-    assert used["resets_at"] == "2026-12-20T00:00:00+07:00"
-    clock(START + timedelta(seconds=18))
-    assert quota(client)["analysis"]["remaining"] == 5
-    assert quota(client)["tools"]["remaining"] == 3
-    assert report(client, "extension")["mode"] == "gemini_live"
-    assert quota(client)["analysis"]["remaining"] == 4
+        assert quota(other)["analysis"]["remaining"] == 3
+        assert quota(other)["tools"]["remaining"] == 2
+        assert quota(other)["reset_period"] == "weekly"
+
+        # Upgrade `other` to Pro -> switches immediately to daily reset at 00:00 UTC+7
+        other_id = other.get("/api/auth/me").json()["id"]
+        with storage._connect() as db:
+            db.execute("UPDATE users SET plan='pro', plan_expires_at=? WHERE id=?", (int(START.timestamp()) + 86400 * 30, other_id))
+        assert report(other, "sync")["mode"] == "gemini_live"
+        q_pro = quota(other)
+        assert q_pro["reset_period"] == "daily"
+        assert q_pro["resets_at"] == "2026-12-20T00:00:00+07:00"
+        assert q_pro["analysis"] == {"limit": 12, "used": 1, "remaining": 11}
+
+        # START is Sat 2026-12-19 23:59:42+07:00; +18s is Sun 00:00 -> Pro resets, Free does NOT
+        used = quota(client)
+        assert used["analysis"]["remaining"] == 2 and used["tools"]["remaining"] == 1
+        assert used["reset_period"] == "weekly"
+        assert used["resets_at"] == "2026-12-21T00:00:00+07:00"
+
+        clock(START + timedelta(seconds=18))
+        assert quota(other)["analysis"]["remaining"] == 12
+        assert quota(client)["analysis"]["remaining"] == 2
+        assert quota(client)["tools"]["remaining"] == 1
+
+        # Advance to Monday 2026-12-21 00:00:00+07:00 -> Free weekly quota resets cleanly
+        clock(START + timedelta(days=1, seconds=18))
+        assert quota(client)["analysis"]["remaining"] == 3
+        assert quota(client)["tools"]["remaining"] == 2
+        assert report(client, "extension")["mode"] == "gemini_live"
+        assert quota(client)["analysis"]["remaining"] == 2
 
 
 def test_missing_key_or_invalid_request_is_free(client, monkeypatch):
@@ -152,21 +174,21 @@ def test_oversized_analysis_samples_rows_while_tools_keep_their_input_limits(cli
     assert quota(client)["analysis"]["used"] == 1 and quota(client)["tools"]["used"] == 0
 
 
-def test_failed_attempt_stops_remaining_gemini_calls(client, live):
+def test_failed_attempt_stops_remaining_gemini_calls_and_refunds_slot(client, live):
     live["classify_batch"].side_effect = RuntimeError("sensitive provider details")
     batch = "\n".join(f"{REVIEW} Đơn {i}" for i in range(ai_service.BATCH_SIZE + 1))
     res = report(client, "sync", batch)
     assert res["mode"] == "demo_mock" and "sensitive" not in res["mode_note"]
     assert live["classify_batch"].call_count == 1
     assert not live["generate_action_report"].called
-    assert quota(client)["analysis"]["used"] == 1
+    assert quota(client)["analysis"]["used"] == 0
     live["analyze_vision"].side_effect = RuntimeError("offline")
     assert client.post("/api/vision/analyze", data=SAMPLE).json()["mode"] == "demo_mock"
-    assert quota(client)["tools"]["used"] == 1
+    assert quota(client)["tools"]["used"] == 0
 
 
 def test_concurrent_requests_cannot_spend_the_same_allowance(client, live):
-    barrier = Barrier(8)
+    barrier = Barrier(6)
 
     def request(i):
         barrier.wait(timeout=10)
@@ -177,10 +199,10 @@ def test_concurrent_requests_cannot_spend_the_same_allowance(client, live):
         assert res.status_code == 200
         return res.json()["mode"]
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        modes = list(pool.map(request, range(8)))
-    assert modes.count("gemini_live") == 3 and modes.count("demo_mock") == 5
-    assert live["rewrite_listing"].call_count + live["analyze_vision"].call_count == 3
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        modes = list(pool.map(request, range(6)))
+    assert modes.count("gemini_live") == 2 and modes.count("demo_mock") == 4
+    assert live["rewrite_listing"].call_count + live["analyze_vision"].call_count == 2
     assert quota(client)["tools"]["remaining"] == 0
 
 
@@ -227,7 +249,7 @@ def test_pilot_capacity_and_owner_budget_ceiling(client, monkeypatch):
     monkeypatch.setenv("GEMINI_DAILY_CALL_LIMIT", "500")
     monkeypatch.setattr(storage, "runtime_gemini_limit_override", lambda: 1500)
     assert limits.project_limit() == 500
-    for plan, expected in (("free", 18), ("pro", 68), ("business", 190)):
+    for plan, expected in (("free", 11), ("pro", 68), ("business", 190)):
         cap = limits.plan_limits(plan)
         batches = (cap["max_reviews"] + ai_service.BATCH_SIZE - 1) // ai_service.BATCH_SIZE
         assert cap["analysis"] * (1 + batches) + cap["tools"] == expected
@@ -241,7 +263,7 @@ def test_sample_preserves_every_row_in_uploaded_reports(client, live, monkeypatc
     assert sum(item["count"] for item in result["sentiments"]) == 9
 
 
-@pytest.mark.parametrize(("plan", "expected"), [("free", 70), ("pro", 140), ("business", 210)])
+@pytest.mark.parametrize(("plan", "expected"), [("free", 50), ("pro", 140), ("business", 210)])
 def test_large_collection_counts_all_rows_and_only_transmits_the_plan_sample(client, live, plan, expected):
     shop_id = client.get("/api/auth/me").json()["id"]
     with storage._connect() as db:

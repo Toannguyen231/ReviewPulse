@@ -962,7 +962,7 @@ def rewrite_listing_with_fallback(
             used_live = True
         except Exception as exc:
             logger.warning("Gemini listing rewrite failed, falling back to demo mock: %s", type(exc).__name__)
-            demo_reason = "Gemini tạm gián đoạn. Đã tính một lượt và chuyển sang bộ phân tích tiêu chuẩn."
+            demo_reason = "Gemini tạm gián đoạn. Hệ thống đã tự động hoàn lại lượt cho shop và chuyển sang bộ phân tích tiêu chuẩn."
             llm_out = rewrite_listing_demo(req)
     else:
         llm_out = rewrite_listing_demo(req)
@@ -1287,7 +1287,7 @@ def analyze_vision_with_fallback(
             used_live = True
         except Exception as exc:
             logger.warning("Gemini Vision failed, falling back to demo mock: %s", type(exc).__name__)
-            demo_reason = "Gemini tạm gián đoạn. Đã tính một lượt và chuyển sang bộ phân tích tiêu chuẩn."
+            demo_reason = "Gemini tạm gián đoạn. Hệ thống đã tự động hoàn lại lượt cho shop và chuyển sang bộ phân tích tiêu chuẩn."
             out = analyze_vision_demo(enriched_images, comment_context)
     else:
         out = analyze_vision_demo(enriched_images, comment_context)
@@ -1539,7 +1539,7 @@ def analyze_market_with_fallback(
             used_live = True
         except Exception as exc:
             logger.warning("Gemini market playbook failed, falling back to demo mock: %s", type(exc).__name__)
-            demo_reason = "Gemini tạm gián đoạn. Đã tính một lượt và chuyển sang bộ phân tích tiêu chuẩn."
+            demo_reason = "Gemini tạm gián đoạn. Hệ thống đã tự động hoàn lại lượt cho shop và chuyển sang bộ phân tích tiêu chuẩn."
             playbook = generate_market_playbook_demo(niche_name, target_channel, market_agg)
     else:
         playbook = generate_market_playbook_demo(niche_name, target_channel, market_agg)

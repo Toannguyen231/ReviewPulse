@@ -142,11 +142,14 @@ KIẾN THỨC CHUẨN VỀ REVIEWPULSE VN (chỉ trả lời đúng sự thật 
    - Mở Telegram tìm @BotFather -> gửi /newbot lấy Bot Token.
    - Nhắn 1 tin cho Bot vừa tạo (hoặc thêm Bot vào nhóm vận hành shop).
    - Tìm @userinfobot lấy Chat ID -> dán vào tab "Cảnh báo Telegram" -> Lưu cấu hình -> bấm "Gửi thử qua Bot thật".
-5. Gói cước & Thanh toán VietQR:
-   - Miễn phí (0đ): 5 lượt phân tích/ngày, 3 lượt soi ảnh & viết mô tả/ngày, tối đa 70 review/báo cáo.
-   - Pro (199.000đ / 30 ngày): 12 lượt phân tích/ngày, 8 lượt công cụ/ngày, tối đa 140 review/báo cáo.
-   - Business (499.000đ / 30 ngày): 25 lượt phân tích/ngày, 15 lượt công cụ/ngày, tối đa 210 review/báo cáo.
-   - Hỗ trợ thanh toán chuyển khoản VietQR, mã quà tặng Giftcode, và cộng dồn ngày còn lại khi nâng cấp.
+5. Gói cước, Gói Lẻ theo lượt & Thanh toán VietQR:
+   - Miễn phí (0đ): Chu kỳ 7 ngày (cấp mới vào 00:00 Thứ 2 UTC+7): 3 lượt phân tích / 7 ngày, 2 lượt công cụ (Soi đối thủ / Soi ảnh / Viết mô tả) / 7 ngày, tối đa 50 review/báo cáo; vẫn xem báo cáo mẫu công khai (/demo) không cần đăng nhập.
+   - Gói Lẻ theo lượt (99.000đ / 30 lượt / hạn 180 ngày): Không cần thuê bao tháng, không mất lượt theo tháng; hết lượt miễn phí trong chu kỳ mới tự động trừ lượt lẻ, mở khóa quét sâu 140 review/báo cáo; lỗi hệ thống tự hoàn lượt 100%.
+   - Pro (199.000đ / 30 ngày): 12 lượt phân tích/ngày, 8 lượt công cụ/ngày, tối đa 140 review/báo cáo (cấp mới mỗi ngày lúc 00:00 UTC+7).
+   - Business (499.000đ / 30 ngày): 25 lượt phân tích/ngày, 15 lượt công cụ/ngày, tối đa 210 review/báo cáo (cấp mới mỗi ngày lúc 00:00 UTC+7).
+   - Hỗ trợ thanh toán chuyển khoản VietQR, mã quà tặng Giftcode (tặng gói hoặc tặng lượt lẻ), và cộng dồn ngày còn lại khi nâng cấp.
+6. Xuất Link Báo cáo Công khai (/share/<token>):
+   - Trong Báo cáo 1 sản phẩm và Soi gộp 3-5 đối thủ đều có nút "Tạo & Copy link chia sẻ công khai" (chỉ đọc, không cần đăng nhập) và nút tắt chia sẻ bất cứ lúc nào. Link công khai tự ẩn hoàn toàn email, tài khoản shop, cấu hình Telegram và dữ liệu nội bộ.
 """.strip()
 
 
@@ -237,13 +240,14 @@ def _fallback_support_reply(
             ["Từ khóa cháy nhà gồm những từ nào?", "Cách cài tiện ích Chrome v2.4"],
         )
 
-    if any(k in text for k in ("giá", "199", "499", "pro", "business", "gói", "vietqr", "nâng cấp", "thanh toán", "miễn phí", "giftcode")):
+    if any(k in text for k in ("giá", "99", "199", "499", "pro", "business", "gói", "lẻ", "credit", "vietqr", "nâng cấp", "thanh toán", "miễn phí", "giftcode")):
         reply = (
             f"Gói hiện tại của shop: {plan.upper()}.\n"
-            "- Miễn phí (0đ): 5 lượt phân tích/ngày, 3 lượt soi ảnh & tối ưu/ngày, 70 review/báo cáo.\n"
+            "- Miễn phí (0đ): 3 lượt phân tích / 7 ngày, 2 lượt công cụ / 7 ngày, tối đa 50 review/báo cáo (cấp mới 00:00 Thứ 2).\n"
+            "- Gói Lẻ 30 lượt (99.000đ / hạn 180 ngày): Không thuê bao tháng, hết lượt miễn phí mới tự trừ lượt lẻ, mở khóa quét sâu 140 review/báo cáo.\n"
             "- Pro (199.000đ / 30 ngày): 12 lượt phân tích/ngày, 8 lượt công cụ/ngày, 140 review/báo cáo.\n"
             "- Business (499.000đ / 30 ngày): 25 lượt phân tích/ngày, 15 lượt công cụ/ngày, 210 review/báo cáo.\n"
-            "Thanh toán nhanh qua VietQR hoặc nhập mã Giftcode ở mục Gói & thanh toán; nâng cấp từ Pro lên Business được cộng dồn ngày còn lại."
+            "Thanh toán nhanh qua VietQR hoặc nhập mã Giftcode tại mục Gói & thanh toán; nếu AI gián đoạn hệ thống tự hoàn lượt."
         )
         return (
             reply,

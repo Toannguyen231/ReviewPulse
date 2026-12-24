@@ -8,8 +8,8 @@ from .ai_service import classify_batch_demo
 from .limits import plan_limits
 
 
-def prepare_sample(rows: list[dict[str, Any]], plan: str):
-    caps = plan_limits(plan)
+def prepare_sample(rows: list[dict[str, Any]], plan: str, *, has_credits: bool = False):
+    caps = plan_limits(plan, has_credits=has_credits)
     count_limit, remaining_chars = caps["max_reviews"], caps["max_chars"]
 
     def size(row):

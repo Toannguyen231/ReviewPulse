@@ -79,11 +79,27 @@ def test_anonymous_access():
             assert api.get("/api/" + path).status_code == 200
         for route in app.routes:
             path = getattr(route, "path", "")
-            if not path.startswith("/api/") or path.split("/")[-1] in public_leafs:
+            if (
+                not path.startswith("/api/")
+                or path.split("/")[-1] in public_leafs
+                or path.startswith("/api/public/share/")
+                or path == "/api/public/demo"
+            ):
                 continue
             for method in route.methods:
-                res = api.request(method, path.replace("{session_id}", "test"))
+                url = (
+                    path.replace("{session_id}", "test")
+                    .replace("{report_id}", "test")
+                    .replace("{token}", "test")
+                    .replace("{order_code}", "test")
+                    .replace("{user_id}", "test")
+                    .replace("{code}", "test")
+                )
+                res = api.request(method, url)
                 assert res.status_code == 401, (method, path, res.status_code)
+        assert api.get("/api/public/demo").status_code == 200
+        assert api.get("/api/public/share/mau-soi-3-doi-thu").status_code == 200
+        assert api.get("/api/public/share/does-not-exist").status_code == 404
         assert api.get("/api/auth/me").status_code == 401
         assert api.post("/api/auth/extension-code").status_code == 401
 

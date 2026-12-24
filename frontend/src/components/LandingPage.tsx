@@ -11,15 +11,20 @@ import {
   Check,
   ChevronDown,
   Chrome,
+  Clapperboard,
+  ExternalLink,
   FileSearch,
   Filter,
   GitCompareArrows,
+  Image as ImageIcon,
   Menu,
   MessageSquareReply,
+  PackageSearch,
   PenLine,
   Plus,
   QrCode,
   Quote,
+  Share2,
   ShieldCheck,
   ShoppingBag,
   Store,
@@ -45,6 +50,7 @@ import {
 
 interface LandingPageProps {
   onOpenAuth: (mode: 'login' | 'register') => void;
+  onOpenPublicDemo?: () => void;
 }
 
 const NAV_LINKS = [
@@ -55,26 +61,57 @@ const NAV_LINKS = [
 ];
 
 const HERO_BADGES = [
-  { icon: Filter, label: 'Lọc review nhận xu' },
-  { icon: GitCompareArrows, label: 'Soi gộp 3–5 đối thủ' },
-  { icon: TrendingUp, label: 'Theo dõi Trước – Sau' },
+  { icon: GitCompareArrows, label: 'Soi gộp 3–5 đối thủ tìm hàng Win' },
+  { icon: Clapperboard, label: 'Hook TikTok 3 giây & Ảnh bìa Shopee' },
+  { icon: Filter, label: 'Lọc sạch review nhận xu & giảm hoàn hàng' },
+];
+
+const PERSONA_CARDS: {
+  icon: LucideIcon;
+  audience: string;
+  headline: string;
+  detail: string;
+}[] = [
+  {
+    icon: Store,
+    audience: 'Chủ shop Shopee / TikTok Shop',
+    headline: 'Chẩn đoán lỗi 1–2 sao & giảm tỷ lệ hoàn hàng',
+    detail:
+      'Lọc sạch review nhận xu, khoanh đúng khâu xưởng / đóng gói / bảng size gây mất đơn và đo rõ lỗi giảm bao nhiêu Trước – Sau.',
+  },
+  {
+    icon: PackageSearch,
+    audience: 'Team tìm hàng nhập & Sourcing',
+    headline: 'Quét gộp 3–5 đối thủ trước khi xuống tiền nhập lô',
+    detail:
+      'Phơi bày tử huyệt hệ thống của cả ngành trên 1 bảng nhiệt, xuất ngay checklist kiểm hàng QC gửi xưởng để né hàng lỗi.',
+  },
+  {
+    icon: Clapperboard,
+    audience: 'KOC / Affiliate & Team Content',
+    headline: 'Lấy ngay 3 góc ảnh bìa Shopee & 3 hook TikTok 3 giây',
+    detail:
+      'Biến đúng lời khách phàn nàn ở shop đối thủ thành ảnh bìa chứng minh trực quan, kịch bản video 3 giây đầu và link báo cáo chia sẻ công khai.',
+  },
 ];
 
 const MARQUEE_ITEMS: { icon: LucideIcon; label: string }[] = [
+  { icon: GitCompareArrows, label: 'Soi gộp 3–5 đối thủ' },
+  { icon: ImageIcon, label: '3 góc ảnh bìa Shopee' },
+  { icon: Clapperboard, label: '3 hook TikTok 3 giây' },
   { icon: ShieldCheck, label: 'Lọc bình luận nhận xu' },
   { icon: Store, label: 'Shopee' },
-  { icon: Quote, label: 'Trích dẫn nguyên văn' },
   { icon: ShoppingBag, label: 'TikTok Shop' },
-  { icon: GitCompareArrows, label: 'Bản đồ tử huyệt 3–5 đối thủ' },
+  { icon: Share2, label: 'Xuất link báo cáo công khai' },
+  { icon: Quote, label: 'Trích dẫn nguyên văn' },
   { icon: TrendingUp, label: 'Đo giảm lỗi Trước – Sau' },
-  { icon: PenLine, label: 'Hook video & Ảnh bìa Shopee' },
   { icon: MessageSquareReply, label: 'Mẫu trả lời 1 sao' },
   { icon: Chrome, label: 'Tiện ích Edge & Chrome' },
   { icon: BellRing, label: 'Cảnh báo Telegram' },
-  { icon: QrCode, label: 'Thanh toán VietQR' },
+  { icon: QrCode, label: 'Gói Lẻ 99k / 30 lượt · VietQR' },
 ];
 
-type ShowcaseTabId = 'diagnosis' | 'competitor' | 'progress' | 'optimizer';
+type ShowcaseTabId = 'competitor' | 'diagnosis' | 'progress' | 'optimizer';
 
 const SHOWCASE_TABS: {
   id: ShowcaseTabId;
@@ -85,29 +122,29 @@ const SHOWCASE_TABS: {
   bullets: string[];
 }[] = [
   {
+    id: 'competitor',
+    label: 'Soi gộp 3–5 đối thủ',
+    icon: GitCompareArrows,
+    title: 'Tìm hàng Win & lấy kịch bản bán từ nỗi đau đối thủ.',
+    description:
+      'Gộp 3–5 đối thủ bán chạy cùng ngách để lộ rõ tử huyệt cả thị trường đang vướng — xuất ngay checklist nhập hàng, 3 góc ảnh bìa Shopee, 3 hook TikTok 3 giây và link chia sẻ công khai.',
+    bullets: [
+      'Bảng nhiệt tử huyệt so sánh tỷ lệ lỗi trên 3–5 đối thủ hoặc đối đầu A vs B',
+      '3 góc ảnh bìa Shopee & 3 hook mở đầu video TikTok 3 giây đánh thẳng nỗi đau',
+      'Checklist nhập hàng QC gửi xưởng & xuất link /share công khai chỉ đọc',
+    ],
+  },
+  {
     id: 'diagnosis',
     label: 'Chẩn đoán lỗi',
     icon: FileSearch,
-    title: 'Biết ngay khách chê gì, kèm nguyên văn.',
+    title: 'Chặn đứng đánh giá 1–2 sao & giảm hoàn hàng.',
     description:
       'Gom hàng trăm đánh giá Shopee và TikTok Shop về một báo cáo, tự động lọc bình luận nhận xu, quá ngắn và trùng lặp trước khi thống kê chính xác bằng số liệu thật.',
     bullets: [
       'Lọc rác nhận xu, câu sáo rỗng và trùng lặp',
       'Bảy nhóm vấn đề TMĐT & phân loại SKU kèm tỉ lệ phần trăm thật',
-      'Mỗi nhóm lỗi gắn trực tiếp trích dẫn nguyên văn',
-    ],
-  },
-  {
-    id: 'competitor',
-    label: 'Soi gộp 3–5 đối thủ',
-    icon: GitCompareArrows,
-    title: 'Bản đồ tử huyệt ngành & kịch bản bán hàng.',
-    description:
-      'Gộp 3–5 đối thủ bán chạy cùng ngách để lộ rõ lỗi hệ thống cả thị trường đang vướng — xuất ngay checklist nhập hàng, góc ảnh bìa Shopee và hook 3 giây video TikTok.',
-    bullets: [
-      'Ma trận nhiệt so sánh tỷ lệ lỗi trên 3–5 đối thủ hoặc đối đầu A vs B',
-      'Checklist kiểm hàng & chọn xưởng tránh lặp lại lỗi của thị trường',
-      'Góc ảnh bìa Shopee & hook 3 giây video TikTok đánh thẳng nỗi đau đối thủ',
+      'Mỗi nhóm lỗi gắn trực tiếp trích dẫn nguyên văn & kế hoạch xử lý gấp',
     ],
   },
   {
@@ -163,29 +200,47 @@ const PRICING_PLANS = [
   {
     id: 'free',
     name: 'Miễn phí',
-    blurb: 'Để kiểm thử chất lượng đánh giá sản phẩm lẻ',
+    blurb: 'Trải nghiệm soi lỗi cơ bản & xem báo cáo mẫu 1-click',
     price: '0 đ',
+    period: '/ trọn đời',
     badge: undefined as string | undefined,
     featured: false,
-    cta: 'Bắt đầu miễn phí',
+    cta: 'Dùng thử miễn phí 0đ',
     features: [
-      { value: '5', label: 'lượt phân tích mỗi ngày' },
-      { value: '3', label: 'lượt soi ảnh & tối ưu mỗi ngày' },
-      { value: '70', label: 'review hợp lệ mỗi báo cáo' },
-      { value: '120.000', label: 'ký tự/lượt + Cảnh báo Telegram' },
+      { value: '3', label: 'lượt phân tích miễn phí mỗi 7 ngày (cấp mới Thứ 2)' },
+      { value: '2', label: 'lượt công cụ (Soi đối thủ / SEO / Ảnh) mỗi 7 ngày' },
+      { value: '50', label: 'review hợp lệ tối đa mỗi báo cáo' },
+      { value: '1-click', label: 'xem báo cáo đối thủ mẫu (/demo) không cần đăng nhập' },
+    ],
+  },
+  {
+    id: 'credit_pack',
+    name: 'Gói Lẻ 30 Lượt',
+    blurb: 'Dùng trong 6 tháng — không lo phí thuê bao hàng tháng',
+    price: '99.000 đ',
+    period: '/ 180 ngày',
+    badge: 'Đáng mua nhất',
+    featured: true,
+    cta: 'Mua Gói Lẻ 99k',
+    features: [
+      { value: '30', label: 'lượt phân tích & công cụ linh hoạt (HSD 180 ngày)' },
+      { value: '0đ', label: 'phí duy trì tháng — không mất lượt nếu ít dùng' },
+      { value: '140', label: 'review hợp lệ mỗi báo cáo (mở khóa chuẩn Pro)' },
+      { value: '100%', label: 'tự động hoàn lượt nếu AI lỗi · VietQR duyệt nhanh' },
     ],
   },
   {
     id: 'pro',
     name: 'Pro',
-    blurb: 'Cho gian hàng Shopee & TikTok Shop tối ưu hằng ngày',
+    blurb: 'Cho chủ shop tối ưu gian hàng & soi đối thủ mỗi ngày',
     price: '199.000 đ',
-    badge: 'Khuyên dùng',
-    featured: true,
+    period: '/ 30 ngày',
+    badge: undefined as string | undefined,
+    featured: false,
     cta: 'Chọn gói Pro',
     features: [
       { value: '12', label: 'lượt phân tích mỗi ngày' },
-      { value: '8', label: 'lượt soi ảnh & tối ưu mỗi ngày' },
+      { value: '8', label: 'lượt soi đối thủ, ảnh & SEO mỗi ngày' },
       { value: '140', label: 'review hợp lệ mỗi báo cáo' },
       { value: '120.000', label: 'ký tự/lượt + Cảnh báo Telegram' },
     ],
@@ -193,14 +248,15 @@ const PRICING_PLANS = [
   {
     id: 'business',
     name: 'Business',
-    blurb: 'Cho chuỗi đa gian hàng và agency nghiên cứu ngách',
+    blurb: 'Cho chuỗi đa gian hàng, team tìm hàng nhập & agency',
     price: '499.000 đ',
+    period: '/ 30 ngày',
     badge: undefined as string | undefined,
     featured: false,
     cta: 'Chọn gói Business',
     features: [
       { value: '25', label: 'lượt phân tích mỗi ngày' },
-      { value: '15', label: 'lượt soi ảnh & tối ưu mỗi ngày' },
+      { value: '15', label: 'lượt soi đối thủ, ảnh & SEO mỗi ngày' },
       { value: '210', label: 'review hợp lệ mỗi báo cáo' },
       { value: '240.000', label: 'ký tự/lượt + Cảnh báo Telegram' },
     ],
@@ -208,6 +264,16 @@ const PRICING_PLANS = [
 ];
 
 const FAQS = [
+  {
+    question: 'Gói Lẻ 99.000đ / 30 lượt hoạt động thế nào? Có bị mất lượt theo tháng không?',
+    answer:
+      'Không. Gói Lẻ có hạn sử dụng 180 ngày (6 tháng) và chỉ trừ khi bạn dùng hết hạn mức miễn phí theo chu kỳ (7 ngày với Free, theo ngày với Pro/Business). Khi số dư lượt lẻ còn hạn, mỗi báo cáo còn được mở khóa quét sâu 140 review chuẩn Pro. Nếu quá trình AI gặp sự cố kỹ thuật, hệ thống tự động hoàn lại đúng 1 lượt.',
+  },
+  {
+    question: 'Chia sẻ link báo cáo công khai (/share/...) có lộ thông tin shop không?',
+    answer:
+      'Tuyệt đối không. Link chia sẻ chỉ đọc chỉ hiển thị biểu đồ điểm sức khỏe, nhóm lỗi, bảng nhiệt đối thủ, góc ảnh bìa Shopee và hook TikTok 3 giây — hoàn toàn ẩn email, tài khoản, cấu hình Telegram và toàn bộ báo cáo khác của shop. Bạn có thể tắt link chia sẻ bất cứ lúc nào chỉ với 1 bấm.',
+  },
   {
     question: 'Review như thế nào bị tính là rác?',
     answer:
@@ -217,11 +283,6 @@ const FAQS = [
     question: 'Thu thập đánh giá từ Shopee và TikTok Shop bằng cách nào?',
     answer:
       'Bạn có thể cài Tiện ích trình duyệt chính thức (Edge & Chrome) ngay trong bảng điều khiển để gom nhiều trang đánh giá 1-click, hoặc tải tệp CSV/Excel và dán trực tiếp danh sách bình luận — tất cả đều quy về cùng một chuẩn báo cáo.',
-  },
-  {
-    question: 'Soi ảnh 1–2 sao dùng để làm gì?',
-    answer:
-      'Vision AI đọc ảnh thực tế khách gửi để nhận diện lỗi như xù lông, ố bẩn, bung chỉ hay móp hộp, xếp mức độ nghiêm trọng và đối chiếu với bình luận chữ — giúp bạn có bằng chứng rõ ràng khi làm việc với xưởng sản xuất hoặc kho đóng gói.',
   },
   {
     question: 'Nâng cấp gói giữa kỳ thì tính thế nào?',
@@ -384,10 +445,10 @@ function MarqueeRow({ duplicate, hidden }: { duplicate?: boolean; hidden?: boole
   );
 }
 
-export function LandingPage({ onOpenAuth }: LandingPageProps) {
+export function LandingPage({ onOpenAuth, onOpenPublicDemo }: LandingPageProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [platform, setPlatform] = useState<LandingPlatformId>('both');
-  const [activeTabId, setActiveTabId] = useState<ShowcaseTabId>('diagnosis');
+  const [activeTabId, setActiveTabId] = useState<ShowcaseTabId>('competitor');
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -536,9 +597,9 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
             <div className="mx-auto flex max-w-4xl flex-col items-center text-center">
               <PlatformPicker value={platform} onChange={setPlatform} />
 
-              <h1 className="font-lp-display mt-7 text-balance text-[2.35rem] leading-[1.12] font-semibold tracking-[-0.02em] text-lp-fg sm:text-6xl sm:leading-[1.08] lg:text-[4.6rem]">
-                <span className="block">Lọc sạch review rác.</span>
-                <span className="block">Nghe rõ khách chê.</span>
+              <h1 className="font-lp-display mt-7 text-balance text-[2.25rem] leading-[1.12] font-semibold tracking-[-0.02em] text-lp-fg sm:text-6xl sm:leading-[1.08] lg:text-[4.35rem]">
+                <span className="block">Soi 3–5 đối thủ. Tìm hàng Win.</span>
+                <span className="block">Lấy ngay kịch bản bán.</span>
               </h1>
 
               <div className="mt-8 flex -space-x-2" aria-hidden="true">
@@ -561,22 +622,57 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
               <HeroAppFrame platform={platform} />
             </div>
 
-            <div className="mx-auto mt-16 max-w-xl text-center sm:mt-20">
+            <div className="mx-auto mt-14 max-w-2xl text-center sm:mt-16">
               <p className="text-pretty text-base leading-relaxed text-lp-muted-fg sm:text-lg">
-                ReviewPulse gom đánh giá Shopee và TikTok Shop về một chỗ, lọc bình luận nhận xu trước khi phân tích và chỉ ra đúng lỗi khiến khách chấm 1–2 sao.
+                Quét đánh giá Shopee &amp; TikTok Shop, tự lọc review nhận xu để tìm đúng tử huyệt thị trường — nhận ngay <strong className="font-semibold text-lp-fg">3 góc ảnh bìa Shopee</strong>, <strong className="font-semibold text-lp-fg">3 hook video TikTok 3 giây</strong> và kế hoạch chẩn đoán lỗi giảm hoàn hàng.
               </p>
-              <div className="mt-7 flex justify-center">
+              <div className="mt-7 flex flex-col items-center justify-center gap-3 sm:flex-row">
                 <button
                   type="button"
                   onClick={() => onOpenAuth('register')}
-                  className="inline-flex h-12 items-center justify-center gap-2 rounded-md bg-lp-primary px-6 text-base font-medium text-lp-primary-fg transition-colors hover:bg-lp-primary-hover"
+                  className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-md bg-lp-primary px-6 text-base font-medium text-lp-primary-fg transition-colors hover:bg-lp-primary-hover sm:w-auto"
                 >
-                  Bắt đầu miễn phí 0đ
+                  <span>Bắt đầu miễn phí 0đ</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
+                {onOpenPublicDemo && (
+                  <button
+                    type="button"
+                    onClick={onOpenPublicDemo}
+                    className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-md border border-lp-border bg-lp-card px-5 text-sm font-semibold text-lp-fg transition-colors hover:border-lp-neutral-mark hover:bg-lp-muted sm:w-auto"
+                  >
+                    <ExternalLink className="h-4 w-4 text-lp-link" aria-hidden="true" />
+                    <span>Xem thử 1 báo cáo đối thủ thật (không cần đăng nhập)</span>
+                  </button>
+                )}
               </div>
               <p className="mt-5 text-sm text-lp-muted-fg">
-                Không cần thẻ tín dụng · <span className="font-lp-mono tabular-nums">5</span> lượt phân tích miễn phí mỗi ngày
+                Không cần thẻ tín dụng · <span className="font-lp-mono tabular-nums">3</span> lượt phân tích miễn phí / 7 ngày · Hoặc{' '}
+                <a href="#bang-gia" className="font-semibold text-lp-link underline-offset-4 hover:underline">
+                  Gói Lẻ 99.000đ / 30 lượt (dùng 6 tháng)
+                </a>
               </p>
+            </div>
+
+            <div className="mx-auto mt-12 grid max-w-5xl gap-4 sm:grid-cols-3">
+              {PERSONA_CARDS.map((card) => {
+                const Icon = card.icon;
+                return (
+                  <div
+                    key={card.audience}
+                    className="rounded-xl border border-lp-border bg-lp-card p-5 text-left"
+                  >
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-lp-accent px-2.5 py-1 text-xs font-semibold text-lp-accent-fg">
+                      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      {card.audience}
+                    </span>
+                    <h2 className="mt-3 text-base font-semibold leading-snug text-lp-fg">
+                      {card.headline}
+                    </h2>
+                    <p className="mt-1.5 text-sm leading-relaxed text-lp-muted-fg">{card.detail}</p>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -595,10 +691,10 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
           <div className="mx-auto w-full max-w-7xl px-5 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-3xl text-center">
               <h2 className="font-lp-display text-balance text-4xl leading-[1.12] font-semibold tracking-[-0.02em] text-lp-fg sm:text-5xl sm:leading-[1.1] lg:text-[3.75rem]">
-                Cho mọi việc bạn cần làm với đánh giá.
+                Từ tìm hàng Win đến tối ưu đơn hoàn — trên 1 nền tảng.
               </h2>
               <p className="mx-auto mt-5 max-w-2xl text-pretty text-base leading-relaxed text-lp-muted-fg sm:text-lg">
-                Bốn công cụ dùng chung một tập dữ liệu đã lọc rác, không cần ghép báo cáo thủ công từ nhiều nơi.
+                Bốn công cụ dùng chung một kho đánh giá đã lọc rác: quét 3–5 đối thủ lấy ảnh bìa &amp; hook TikTok, chẩn đoán lỗi shop mình, đo giảm lỗi Trước – Sau và viết lại SEO.
               </p>
             </div>
 
@@ -787,20 +883,21 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
           <div className="mx-auto w-full max-w-7xl px-5 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-2xl text-center">
               <h2 className="font-lp-display text-balance text-4xl leading-[1.12] font-semibold tracking-[-0.02em] text-lp-fg sm:text-5xl sm:leading-[1.1] lg:text-[3.5rem]">
-                Giá đơn giản, bắt đầu từ <span className="font-lp-mono">0đ</span>.
+                Bắt đầu từ <span className="font-lp-mono">0đ</span>, hoặc Gói Lẻ{' '}
+                <span className="font-lp-mono">99k</span> dùng 6 tháng.
               </h2>
               <p className="mx-auto mt-5 max-w-xl text-pretty text-base leading-relaxed text-lp-muted-fg sm:text-lg">
-                Mọi gói đều có chẩn đoán lỗi, soi gộp 3–5 đối thủ, theo dõi Trước – Sau và cảnh báo Telegram. Không phí ẩn, không tự động trừ thẻ.
+                Không bắt buộc thuê bao tháng: mua Gói Lẻ 30 lượt dùng trong 180 ngày hoặc chọn Pro/Business nếu shop bạn quét hằng ngày. Thanh toán VietQR, không tự động trừ thẻ.
               </p>
             </div>
 
-            <div className="mt-12 grid gap-5 md:grid-cols-3 lg:mt-16 lg:gap-6">
+            <div className="mt-12 grid gap-5 md:grid-cols-2 xl:grid-cols-4 lg:mt-16">
               {PRICING_PLANS.map((plan) => (
                 <div
                   key={plan.id}
-                  className={`flex flex-col rounded-2xl border bg-lp-card p-7 sm:p-8 ${
+                  className={`flex flex-col rounded-2xl border bg-lp-card p-6 sm:p-7 ${
                     plan.featured
-                      ? 'border-lp-primary/70 shadow-[0_24px_60px_-32px_rgba(30,64,175,0.28)]'
+                      ? 'border-lp-primary/70 ring-1 ring-lp-primary/20 shadow-[0_24px_60px_-32px_rgba(30,64,175,0.28)]'
                       : 'border-lp-border transition-colors hover:border-lp-neutral-mark'
                   }`}
                 >
@@ -814,11 +911,11 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
                   </div>
                   <p className="mt-1 text-sm text-lp-muted-fg">{plan.blurb}</p>
 
-                  <p className="mt-7 flex items-baseline gap-2">
-                    <span className="font-lp-mono text-4xl leading-none font-semibold tracking-tight tabular-nums text-lp-fg">
+                  <p className="mt-6 flex flex-wrap items-baseline gap-1.5">
+                    <span className="font-lp-mono text-3xl leading-none font-semibold tracking-tight tabular-nums text-lp-fg sm:text-4xl">
                       {plan.price}
                     </span>
-                    <span className="text-sm text-lp-muted-fg">/ 30 ngày</span>
+                    <span className="text-sm text-lp-muted-fg">{plan.period}</span>
                   </p>
 
                   <ul className="mt-7 flex flex-1 flex-col gap-3 border-t border-lp-border pt-6">
@@ -857,7 +954,7 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
             <p className="mx-auto mt-8 flex max-w-3xl flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-sm text-lp-muted-fg">
               <QrCode className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
-                Thanh toán chuyển khoản VietQR · Tự động quy đổi cộng dồn ngày còn dư khi nâng cấp từ Pro lên Business.
+                Thanh toán chuyển khoản VietQR · Gói Lẻ 99k không mất lượt theo tháng (HSD 180 ngày) · Pro lên Business tự động quy đổi ngày dư.
               </span>
             </p>
           </div>
@@ -927,26 +1024,37 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
           <div className="mx-auto w-full max-w-7xl px-5 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-3xl text-center">
               <h2 className="font-lp-display text-balance text-4xl leading-[1.12] font-semibold tracking-[-0.02em] text-lp-fg sm:text-5xl sm:leading-[1.1] lg:text-6xl">
-                Đánh giá sức khỏe sản phẩm của bạn ngay hôm nay.
+                Soi tử huyệt đối thủ &amp; chốt kịch bản bán ngay hôm nay.
               </h2>
               <p className="mx-auto mt-5 max-w-xl text-pretty text-base leading-relaxed text-lp-muted-fg sm:text-lg">
-                Bắt đầu với <span className="font-lp-mono tabular-nums">5</span> lượt phân tích miễn phí mỗi ngày. Không cần thẻ tín dụng — quét 1-click trên Edge/Chrome hoặc tải tệp CSV/Excel.
+                Bắt đầu với <span className="font-lp-mono tabular-nums">3</span> lượt phân tích miễn phí mỗi 7 ngày — hoặc chọn Gói Lẻ <span className="font-lp-mono tabular-nums">99.000đ</span> / 30 lượt dùng linh hoạt 6 tháng.
               </p>
-              <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row sm:gap-6">
+              <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row sm:gap-5">
                 <button
                   type="button"
                   onClick={() => onOpenAuth('register')}
-                  className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-md bg-lp-primary px-6 text-base font-medium text-lp-primary-fg transition-colors hover:bg-lp-primary-hover sm:w-auto"
+                  className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-md bg-lp-primary px-6 text-base font-medium text-lp-primary-fg transition-colors hover:bg-lp-primary-hover sm:w-auto"
                 >
                   <span>Bắt đầu miễn phí 0đ</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
-                <a
-                  href="#bang-gia"
-                  className="inline-flex items-center justify-center rounded-sm text-sm font-medium text-lp-muted-fg underline-offset-4 transition-colors hover:text-lp-fg hover:underline"
-                >
-                  Xem bảng giá
-                </a>
+                {onOpenPublicDemo ? (
+                  <button
+                    type="button"
+                    onClick={onOpenPublicDemo}
+                    className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-md border border-lp-border bg-lp-card px-5 text-sm font-semibold text-lp-fg transition-colors hover:bg-lp-muted sm:w-auto"
+                  >
+                    <ExternalLink className="h-4 w-4 text-lp-link" aria-hidden="true" />
+                    <span>Xem báo cáo công khai mẫu</span>
+                  </button>
+                ) : (
+                  <a
+                    href="#bang-gia"
+                    className="inline-flex items-center justify-center rounded-sm text-sm font-medium text-lp-muted-fg underline-offset-4 transition-colors hover:text-lp-fg hover:underline"
+                  >
+                    Xem bảng giá
+                  </a>
+                )}
               </div>
             </div>
           </div>
@@ -982,7 +1090,7 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
             <nav aria-label="Giải pháp">
               <p className="text-sm font-semibold text-lp-fg">Giải pháp</p>
               <ul className="mt-4 flex flex-col gap-3">
-                {['Gian hàng Shopee', 'Gian hàng TikTok Shop', 'Chuỗi & Agency'].map((label) => (
+                {['Chủ shop Shopee & TikTok', 'Team tìm hàng nhập', 'KOC / Affiliate & Agency'].map((label) => (
                   <li key={label}>
                     <a href="#bang-gia" className="text-sm text-lp-muted-fg transition-colors hover:text-lp-fg">
                       {label}
@@ -1028,7 +1136,7 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
           </div>
 
           <div className="mt-14 flex flex-col gap-2 border-t border-lp-border pt-6 text-sm text-lp-muted-fg sm:flex-row sm:items-center sm:justify-between">
-            <p>© 2026 ReviewPulse VN · reviewpulse.ap.vn</p>
+            <p>© 2026 ReviewPulse VN · review-pulse-rho.vercel.app</p>
             <p>Shopee · TikTok Shop · AI tiếng Việt</p>
           </div>
         </div>

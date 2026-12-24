@@ -99,7 +99,7 @@ export function ExtensionGuideView() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold text-slate-900">
-                  Tiện ích trình duyệt ReviewPulse VN (v2.4)
+                  Tiện ích trình duyệt ReviewPulse VN (v2.4.1)
                 </h2>
                 <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
                   Edge · Chrome · Cốc Cốc

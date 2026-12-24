@@ -25,12 +25,16 @@ import type {
   ListingRewriteResponse,
   MarketAnalyzeRequest,
   MarketAnalyzeResponse,
+  OrderTarget,
   PlanId,
   PromoCodeCreateInput,
   PromoCodeItem,
   PromoPreviewResponse,
+  PublicShareKind,
+  PublicShareResponse,
   RedeemCodeResponse,
   SessionSummaryItem,
+  ShareStatusResponse,
   SkuTag,
   StreamProgressState,
   SystemAnnouncementResponse,
@@ -48,6 +52,8 @@ export interface Shop {
   role?: UserRole;
   plan?: PlanId;
   plan_expires_at?: number;
+  credit_balance?: number;
+  credit_expires_at?: number;
 }
 
 export interface LoginSession {
@@ -69,8 +75,13 @@ export interface Allowance {
 }
 
 export interface DailyQuota {
+  max_reviews?: number;
+  gemini_available?: boolean;
   plan?: PlanId;
   plan_expires_at?: number;
+  credit_balance?: number;
+  credit_expires_at?: number;
+  reset_period?: 'daily' | 'weekly';
   analysis: Allowance;
   tools: Allowance;
   resets_at: string;
@@ -790,7 +801,7 @@ export async function fetchBillingOverview(): Promise<BillingOverviewResponse> {
 }
 
 export async function createUpgradeOrder(
-  targetPlan: 'pro' | 'business',
+  targetPlan: OrderTarget,
   months: number,
   expectedAmount: number,
   promoCode = '',
@@ -1081,8 +1092,10 @@ export function downloadAdminUsersCsv(users: AdminUserItem[]): void {
     'Email shop',
     'Vai trò',
     'Gói hiện tại',
+    'Lượt mua lẻ còn lại',
+    'Hết hạn lượt lẻ (ISO)',
     'Trạng thái',
-    'Hết hạn gói (Unix)',
+    'Hết hạn gói (ISO)',
     'Số báo cáo đã lưu',
     'Lượt phân tích hôm nay',
     'Lượt công cụ hôm nay',
@@ -1094,6 +1107,10 @@ export function downloadAdminUsersCsv(users: AdminUserItem[]): void {
     u.email,
     u.role,
     u.plan.toUpperCase(),
+    u.credit_balance ?? 0,
+    (u.credit_expires_at ?? 0) > 0
+      ? new Date((u.credit_expires_at ?? 0) * 1000).toISOString()
+      : '',
     u.is_active ? 'Đang hoạt động' : 'Đã khóa',
     u.plan_expires_at > 0 ? new Date(u.plan_expires_at * 1000).toISOString() : '',
     u.report_count,
@@ -1110,8 +1127,9 @@ export function downloadAdminOrdersCsv(orders: BillingOrderItem[]): void {
   const header = [
     'Mã đơn',
     'Email shop',
-    'Gói nâng cấp',
-    'Số tháng',
+    'Loại gói',
+    'Số tháng / gói',
+    'Số lượt lẻ cộng',
     'Số tiền (VNĐ)',
     'Mã ưu đãi',
     'Giảm giá (VNĐ)',
@@ -1124,8 +1142,9 @@ export function downloadAdminOrdersCsv(orders: BillingOrderItem[]): void {
   const rows = orders.map((o) => [
     o.order_code,
     o.user_email,
-    o.target_plan.toUpperCase(),
+    o.target_plan === 'credit_pack' ? 'CREDIT_PACK' : o.target_plan.toUpperCase(),
     o.months,
+    o.credits_granted ?? 0,
     o.amount_vnd,
     o.promo_code ?? '',
     o.discount_vnd ?? 0,
@@ -1234,6 +1253,76 @@ export async function clearAllAccountReports(): Promise<{ deleted_reports: numbe
     throw new Error(await readApiError(response, 'Không thể xóa kho báo cáo.'));
   }
   return response.json() as Promise<{ deleted_reports: number }>;
+}
+
+export function buildPublicShareUrl(sharePath: string): string {
+  const clean = sharePath.startsWith('/') ? sharePath : `/${sharePath}`;
+  if (typeof window === 'undefined') return `https://review-pulse-rho.vercel.app${clean}`;
+  return `${window.location.origin}${clean}`;
+}
+
+export async function fetchShareStatus(
+  kind: PublicShareKind,
+  targetId: string,
+): Promise<ShareStatusResponse> {
+  const response = await apiFetch(`/shares/${kind}/${encodeURIComponent(targetId)}`);
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể kiểm tra trạng thái chia sẻ báo cáo.'));
+  }
+  return response.json() as Promise<ShareStatusResponse>;
+}
+
+export async function enablePublicShare(
+  kind: PublicShareKind,
+  targetId: string,
+  regenerate = false,
+): Promise<ShareStatusResponse> {
+  const response = await apiFetch(`/shares/${kind}/${encodeURIComponent(targetId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ regenerate }),
+  });
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể tạo liên kết chia sẻ công khai.'));
+  }
+  return response.json() as Promise<ShareStatusResponse>;
+}
+
+export async function disablePublicShare(
+  kind: PublicShareKind,
+  targetId: string,
+): Promise<ShareStatusResponse> {
+  const response = await apiFetch(`/shares/${kind}/${encodeURIComponent(targetId)}`, {
+    method: 'DELETE',
+  });
+  if (!response.ok) {
+    throw new Error(await readApiError(response, 'Không thể tắt chia sẻ công khai.'));
+  }
+  return response.json() as Promise<ShareStatusResponse>;
+}
+
+export async function fetchPublicShare(
+  token: string,
+  signal?: AbortSignal,
+): Promise<PublicShareResponse> {
+  const endpoint =
+    token === 'demo'
+      ? `${API_BASE_URL}/api/public/demo`
+      : `${API_BASE_URL}/api/public/share/${encodeURIComponent(token)}`;
+  const response = await fetch(endpoint, {
+    cache: 'no-store',
+    redirect: 'error',
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(
+      await readApiError(
+        response,
+        'Liên kết báo cáo công khai không tồn tại hoặc đã bị chủ shop tắt chia sẻ.',
+      ),
+    );
+  }
+  return response.json() as Promise<PublicShareResponse>;
 }
 
 export async function deleteOwnAccount(

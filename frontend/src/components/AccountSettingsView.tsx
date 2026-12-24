@@ -739,9 +739,26 @@ export function AccountSettingsView({
                 {isAdmin
                   ? 'Tài khoản chủ hệ thống có quyền vận hành cao nhất.'
                   : profile.plan === 'free'
-                    ? 'Miễn phí trọn đời — có thể nâng cấp bất cứ lúc nào bằng VietQR.'
+                    ? 'Miễn phí 2 lượt/ngày — mua thêm Gói Lẻ 99k/30 lượt hoặc nâng Pro bất cứ lúc nào.'
                     : `Hiệu lực đến: ${localTime(profile.plan_expires_at)}`}
               </p>
+
+              {!isAdmin && (
+                <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2.5 text-xs">
+                  <div>
+                    <p className="font-bold text-[var(--color-primary)]">Số dư Gói Lẻ theo lượt</p>
+                    <p className="text-[11px] text-slate-600">
+                      {(profile.credit_balance ?? quota?.credit_balance ?? 0) > 0 &&
+                      (profile.credit_expires_at ?? quota?.credit_expires_at ?? 0) > 0
+                        ? `Hạn sử dụng: ${localTime(profile.credit_expires_at ?? quota?.credit_expires_at ?? 0)}`
+                        : 'Không mất lượt theo tháng · Dùng trong 180 ngày'}
+                    </p>
+                  </div>
+                  <span className="font-mono-num text-base font-extrabold text-slate-900">
+                    {profile.credit_balance ?? quota?.credit_balance ?? 0} lượt
+                  </span>
+                </div>
+              )}
 
               <div className="mt-4 space-y-3">
                 <div>

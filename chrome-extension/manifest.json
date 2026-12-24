@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ReviewPulse VN - 1-Click Review Analyzer",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "Thu thập đánh giá & ảnh khách hàng, tự động theo dõi định kỳ sản phẩm đã ghim và báo Telegram khi có đánh giá 1–2 sao mới.",
   "permissions": ["activeTab", "scripting", "storage", "alarms", "notifications"],
   "host_permissions": [
