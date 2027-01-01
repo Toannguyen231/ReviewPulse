@@ -608,8 +608,9 @@ export const analyzeMarketGap = withQuotaRefresh(async (
 });
 
 export function downloadMarketPlaybookMarkdown(data: MarketAnalyzeResponse): void {
+  const pb = data.playbook;
   const lines: string[] = [
-    `# Bản Đồ Tử Huyệt Ngành Hàng & Kịch Bản Bán Hàng: ${data.niche_name}`,
+    `# Bản Đồ Tử Huyệt Ngành Hàng & Bộ Brief Agency: ${data.niche_name}`,
     '',
     `- **Kênh ưu tiên:** ${data.target_channel}`,
     `- **Số đối thủ phân tích:** ${data.competitor_count} sản phẩm`,
@@ -617,7 +618,7 @@ export function downloadMarketPlaybookMarkdown(data: MarketAnalyzeResponse): voi
     `- **Tỷ lệ tiêu cực toàn thị trường:** ${data.avg_negative_pct.toFixed(1)}%`,
     '',
     '## 1. Nhận định thị trường',
-    data.playbook.market_summary,
+    pb.market_summary,
     '',
     '## 2. Bản đồ lỗi hệ thống trên nhóm đối thủ',
     '| Nhóm lỗi | Số đối thủ dính | Tổng lượt | Tỷ lệ chung |',
@@ -627,30 +628,75 @@ export function downloadMarketPlaybookMarkdown(data: MarketAnalyzeResponse): voi
         `| ${p.category} | ${p.affected_competitors}/${p.total_competitors} | ${p.total_mentions} | ${p.market_pct.toFixed(1)}% |`,
     ),
     '',
-    '## 3. Checklist nhập hàng & QC tránh giẫm vết xe đổ đối thủ',
-    ...data.playbook.product_sourcing_checklist.map((item) => `- ${item}`),
-    '',
-    '## 4. Góc ảnh bìa & ảnh phụ Shopee đánh vào tử huyệt đối thủ',
-    ...data.playbook.shopee_cover_angles.flatMap((c, idx) => [
-      `### ${idx + 1}. ${c.headline} *(Xử lý lỗi: ${c.attacked_pain})*`,
-      `- **Ý tưởng chứng minh trực quan:** ${c.visual_proof_idea}`,
-      '',
-    ]),
-    '## 5. Hook 3 giây mở đầu Video TikTok Shop / Reels / Ads',
-    ...data.playbook.tiktok_video_hooks.flatMap((h, idx) => [
-      `### ${idx + 1}. [${h.angle_tag}] *(Đánh vào: ${h.target_pain})*`,
-      `- **Hook 3 giây:** "${h.hook_3s}"`,
-      `- **Sườn quay:** ${h.body_outline}`,
-      '',
-    ]),
-    '## 6. Định vị bán hàng khác biệt',
-    data.playbook.positioning_tip,
   ];
+
+  if (pb.root_cause_clusters && pb.root_cause_clusters.length > 0) {
+    lines.push(
+      '## 3. Phân rã nguyên nhân gốc & Ngôn ngữ khách hàng (VOC Bank)',
+      ...pb.root_cause_clusters.flatMap((rc, idx) => [
+        `### ${idx + 1}. [${rc.severity}] ${rc.sub_issue} *(${rc.parent_category})*`,
+        `- **Ngôn ngữ khách dùng:** ${rc.customer_language}`,
+        `- **Tác động kinh doanh:** ${rc.business_impact}`,
+        '',
+      ]),
+    );
+  }
+
+  lines.push(
+    '## 4. Checklist nhập hàng & QC tránh giẫm vết xe đổ đối thủ',
+    ...pb.product_sourcing_checklist.map((item) => `- ${item}`),
+    '',
+    '## 5. Bộ Brief Ảnh bìa & Ảnh phụ Shopee cho Designer',
+    ...pb.shopee_cover_angles.flatMap((c, idx) => [
+      `### ${idx + 1}. ${c.slide_slot ? `${c.slide_slot} — ` : ''}${c.headline} *(Xử lý lỗi: ${c.attacked_pain})*`,
+      ...(c.sub_headline ? [`- **Dòng phụ:** ${c.sub_headline}`] : []),
+      `- **Ý tưởng chứng minh trực quan:** ${c.visual_proof_idea}`,
+      ...(c.designer_brief ? [`- **Brief giao Designer:** ${c.designer_brief}`] : []),
+      '',
+    ]),
+    '## 6. Kịch bản Video 35s TikTok Shop / Reels / GMV Max',
+    ...pb.tiktok_video_hooks.flatMap((h, idx) => [
+      `### ${idx + 1}. [${h.angle_tag}] *(Đánh vào: ${h.target_pain})*`,
+      `- **Hook 0–3s:** "${h.hook_3s}"`,
+      ...(h.on_screen_text ? [`- **Text nổi màn hình:** ${h.on_screen_text}`] : []),
+      `- **Cảnh chứng minh 4–22s:** ${h.body_outline}`,
+      ...(h.cta_line ? [`- **CTA 23–35s:** ${h.cta_line}`] : []),
+      ...(h.compliance_note ? [`- **Lưu ý kiểm duyệt Ads:** ${h.compliance_note}`] : []),
+      '',
+    ]),
+  );
+
+  if (pb.live_objection_battlecard && pb.live_objection_battlecard.length > 0) {
+    lines.push(
+      '## 7. Livestream & CSKH Objection Battlecard',
+      ...pb.live_objection_battlecard.flatMap((card, idx) => [
+        `### ${idx + 1}. Khách hỏi: "${card.customer_objection}" *(${card.source_pain})*`,
+        `- **Lời đáp Host Live / CSKH:** ${card.host_reply_script}`,
+        `- **Thao tác chứng minh trên camera:** ${card.live_demo_action}`,
+        '',
+      ]),
+    );
+  }
+
+  if (pb.execution_roadmap && pb.execution_roadmap.length > 0) {
+    lines.push(
+      '## 8. Lộ trình triển khai 30 ngày (Agency Execution Roadmap)',
+      ...pb.execution_roadmap.flatMap((sp, idx) => [
+        `### ${idx + 1}. ${sp.phase} — *Phụ trách: ${sp.owner_team}*`,
+        `- **Đầu việc bàn giao:** ${sp.deliverables}`,
+        `- **KPI mục tiêu:** ${sp.target_kpi}`,
+        '',
+      ]),
+    );
+  }
+
+  lines.push('## Định vị bán hàng khác biệt', pb.positioning_tip);
+
   const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'reviewpulse-ban-do-tu-huyet-nganh-hang.md';
+  link.download = 'reviewpulse-agency-brief-tu-huyet-nganh-hang.md';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

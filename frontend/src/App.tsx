@@ -484,7 +484,7 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
-      <div className="flex min-h-screen flex-col lg:pl-64">
+      <div className="rp-print-main flex min-h-screen flex-col lg:pl-64">
         <Topbar
           title={meta.title}
           subtitle={meta.subtitle}

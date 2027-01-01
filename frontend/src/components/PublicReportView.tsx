@@ -1,29 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BarChart3,
-  Check,
   CheckCircle2,
-  ClipboardCheck,
   Compass,
-  Copy,
   ExternalLink,
   Eye,
   Filter,
   Flame,
   Globe,
-  Image as ImageIcon,
   Lightbulb,
   Loader2,
+  Presentation,
   Quote,
   ShieldCheck,
   Sparkles,
   Star,
   ThumbsUp,
-  Video,
   XCircle,
 } from 'lucide-react';
 import { fetchPublicShare } from '../api';
@@ -34,6 +30,7 @@ import type {
 } from '../types';
 import { detectPlatform } from '../utils/analytics';
 import { localTime } from '../utils/billing';
+import { MarketPlaybookSections } from './MarketPlaybookSections';
 
 interface PublicReportViewProps {
   token: string;
@@ -356,18 +353,7 @@ function PublicSessionBody({ report }: { report: PublicSessionReport }) {
 }
 
 function PublicMarketBody({ report }: { report: PublicMarketReport }) {
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const topPain = report.market_pains.find((p) => p.category !== 'Khác') ?? report.market_pains[0];
-
-  const copyText = useCallback(async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
-    } catch {
-      // Ignore clipboard permission failure
-    }
-  }, []);
 
   return (
     <div className="min-w-0 space-y-5">
@@ -529,124 +515,15 @@ function PublicMarketBody({ report }: { report: PublicMarketReport }) {
         </div>
       </section>
 
-      {/* Sourcing Checklist + Shopee Cover Angles */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-5">
-          <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-            <ClipboardCheck className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
-            <span>Checklist nhập hàng &amp; chọn xưởng</span>
-          </h2>
-          <ul className="mt-3 space-y-2.5">
-            {report.playbook.product_sourcing_checklist.map((item, idx) => (
-              <li
-                key={idx}
-                className="flex items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50/80 p-3 text-xs leading-relaxed text-slate-800"
-              >
-                <span className="font-mono-num flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[11px] font-bold text-[var(--color-primary)]">
-                  {idx + 1}
-                </span>
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7">
-          <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-            <ImageIcon className="h-4 w-4 text-amber-600" aria-hidden="true" />
-            <span>3 Góc thiết kế ảnh bìa Shopee đánh thẳng tử huyệt đối thủ</span>
-          </h2>
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {report.playbook.shopee_cover_angles.map((angle, idx) => {
-              const key = `pub-cover-${idx}`;
-              const text = `${angle.headline}\nÝ tưởng chụp chứng minh: ${angle.visual_proof_idea}`;
-              return (
-                <article
-                  key={idx}
-                  className="rounded-xl border border-amber-200/80 bg-amber-50/35 p-3.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-950">
-                      {angle.attacked_pain}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void copyText(key, text)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-amber-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-amber-950 hover:bg-amber-100"
-                    >
-                      {copiedKey === key ? (
-                        <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
-                      ) : (
-                        <Copy className="h-3 w-3" aria-hidden="true" />
-                      )}
-                      <span>{copiedKey === key ? 'Đã chép' : 'Copy'}</span>
-                    </button>
-                  </div>
-                  <p className="mt-2 text-sm font-extrabold text-slate-900">
-                    &ldquo;{angle.headline}&rdquo;
-                  </p>
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                    {angle.visual_proof_idea}
-                  </p>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-      </div>
-
-      {/* TikTok 3-Second Hooks */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-        <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-900 sm:text-base">
-          <Video className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
-          <span>Hook 3 giây mở đầu Video TikTok Shop / Reels / Ads</span>
-        </h2>
-        <p className="mt-0.5 text-xs text-slate-500">
-          Kịch bản lấy trực tiếp từ nỗi bực mình có thật của khách khi mua ở đối thủ để giữ chân người xem ngay 3 giây đầu.
-        </p>
-
-        <div className="mt-3.5 grid grid-cols-1 gap-3.5 md:grid-cols-3">
-          {report.playbook.tiktok_video_hooks.map((hook, idx) => {
-            const key = `pub-hook-${idx}`;
-            const script = `[${hook.angle_tag} — ${hook.target_pain}]\nHook 3s: "${hook.hook_3s}"\nSườn quay: ${hook.body_outline}`;
-            return (
-              <article
-                key={idx}
-                className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-bold text-white">
-                      {hook.angle_tag}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void copyText(key, script)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                    >
-                      {copiedKey === key ? (
-                        <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
-                      ) : (
-                        <Copy className="h-3 w-3" aria-hidden="true" />
-                      )}
-                      <span>{copiedKey === key ? 'Đã chép' : 'Copy'}</span>
-                    </button>
-                  </div>
-                  <p className="mt-1.5 text-[11px] font-semibold text-[var(--color-primary)]">
-                    Đánh vào: {hook.target_pain}
-                  </p>
-                  <blockquote className="mt-2 rounded-lg border border-blue-200 bg-white p-2.5 text-xs font-bold leading-relaxed text-slate-900">
-                    &ldquo;{hook.hook_3s}&rdquo;
-                  </blockquote>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                    <strong className="text-slate-800">Sườn quay:</strong> {hook.body_outline}
-                  </p>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </section>
+      {/* Agency Playbook Deliverables */}
+      <MarketPlaybookSections
+        nicheName={report.niche_name}
+        targetChannel={report.target_channel}
+        competitorCount={report.competitor_count}
+        totalValidReviews={report.total_valid_reviews}
+        avgNegativePct={report.avg_negative_pct}
+        playbook={report.playbook}
+      />
     </div>
   );
 }
@@ -660,6 +537,7 @@ export function PublicReportView({
   const [data, setData] = useState<PublicShareResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [presentMode, setPresentMode] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -688,7 +566,7 @@ export function PublicReportView({
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[var(--color-background)] text-[var(--color-body)]">
       {/* Top public navigation bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+      <header className="rp-no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-3 sm:gap-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
@@ -710,6 +588,20 @@ export function PublicReportView({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {data && !data.is_demo && (
+              <button
+                type="button"
+                onClick={() => setPresentMode((prev) => !prev)}
+                className={`hidden cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors sm:inline-flex ${
+                  presentMode
+                    ? 'border-[var(--color-primary)] bg-blue-50 text-[var(--color-primary)]'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{presentMode ? 'Đang trình bày' : 'Chế độ trình bày cho khách'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onStartFree}
@@ -797,8 +689,13 @@ export function PublicReportView({
               <PublicMarketBody report={data.market_report} />
             )}
 
-            {/* High-conversion Bottom CTA Banner */}
-            <section className="overflow-hidden rounded-2xl border border-blue-200 bg-gradient-to-r from-[#1E40AF] via-[#1D4ED8] to-[#1E3A8A] p-6 text-white shadow-md sm:p-8">
+            {/* High-conversion Bottom CTA Banner (hidden in client presentation mode & print PDF) */}
+            {presentMode ? (
+              <footer className="border-t border-slate-200 pt-4 text-center text-xs text-slate-500">
+                Dữ liệu đánh giá được lọc trùng &amp; xác thực bởi ReviewPulse VN
+              </footer>
+            ) : (
+            <section className="rp-no-print overflow-hidden rounded-2xl border border-blue-200 bg-gradient-to-r from-[#1E40AF] via-[#1D4ED8] to-[#1E3A8A] p-6 text-white shadow-md sm:p-8">
               <div className="flex flex-col items-start justify-between gap-5 lg:flex-row lg:items-center">
                 <div className="max-w-2xl">
                   <p className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-blue-50">
@@ -837,6 +734,10 @@ export function PublicReportView({
                 </div>
               </div>
             </section>
+            )}
+            <footer className="rp-print-only border-t border-slate-200 pt-3 text-center text-[11px] text-slate-500">
+              Dữ liệu đánh giá được lọc trùng &amp; xác thực bởi ReviewPulse VN (reviewpulse.ap.vn)
+            </footer>
           </>
         )}
       </main>

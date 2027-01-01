@@ -204,3 +204,44 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Executive A4 PDF Pitch Deck Print Styles */
+.rp-print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+
+  .rp-no-print {
+    display: none !important;
+  }
+
+  .rp-print-only {
+    display: block !important;
+  }
+
+  .rp-print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .rp-print-main {
+    padding-left: 0 !important;
+    margin-left: 0 !important;
+  }
+}

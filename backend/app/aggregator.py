@@ -533,7 +533,7 @@ def aggregate_market_sessions(sessions: list[AnalysisResult]) -> dict[str, Any]:
                     "affected_competitors": f"{p['affected_competitors']}/{p['total_competitors']}",
                     "total_mentions": p["total_mentions"],
                     "market_pct": p["market_pct"],
-                    "sample_quotes": p["quotes"][:3],
+                    "sample_quotes": p["quotes"][:4],
                 }
                 for p in market_pains[:6]
             ],

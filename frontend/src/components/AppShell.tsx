@@ -422,14 +422,14 @@ export function Sidebar({
   return (
     <>
       {/* Desktop fixed sidebar */}
-      <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block">
+      <aside className="rp-no-print hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block">
         {sidebarContent}
       </aside>
 
       {/* Mobile slide-over drawer */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-50 lg:hidden"
+          className="rp-no-print fixed inset-0 z-50 lg:hidden"
           role="dialog"
           aria-modal="true"
           aria-label="Thanh điều hướng chính"
@@ -475,7 +475,7 @@ export function Topbar({
   const label = displayName?.trim() || email;
 
   return (
-    <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+    <header className="rp-no-print sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
       <div className="flex items-center justify-between gap-2 px-4 py-3 sm:gap-3 sm:px-6">
         <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
           <button

@@ -1,24 +1,20 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
-  ClipboardCheck,
   Compass,
-  Copy,
   Download,
   Flame,
-  Image as ImageIcon,
   Layers,
   Loader2,
   Sparkles,
   ThumbsUp,
   UploadCloud,
-  Video,
 } from 'lucide-react';
 import { analyzeMarketGap, downloadMarketPlaybookMarkdown } from '../api';
 import type { MarketAnalyzeResponse, MarketTargetChannel } from '../types';
 import type { SavedReportItem } from '../utils/analytics';
+import { MarketPlaybookSections } from './MarketPlaybookSections';
 import { ShareReportControl } from './ShareReportControl';
 import { useUiFeedback } from './UiFeedback';
 
@@ -49,22 +45,6 @@ export function MarketResearchPanel({ options, onGoIngest }: MarketResearchPanel
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [marketResult, setMarketResult] = useState<MarketAnalyzeResponse | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-
-  const copyBlock = useCallback(
-    async (key: string, text: string, label: string) => {
-      if (!text.trim()) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        setCopiedKey(key);
-        toast.success(`Đã sao chép ${label}`);
-        setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
-      } catch {
-        toast.warning('Không thể tự động sao chép', 'Hãy bôi đen đoạn chữ để sao chép thủ công.');
-      }
-    },
-    [toast],
-  );
 
   const toggleReport = (id: string) => {
     setSelectedIds((prev) => {
@@ -137,7 +117,7 @@ export function MarketResearchPanel({ options, onGoIngest }: MarketResearchPanel
   return (
     <div className="space-y-5">
       {/* Multi-competitor picker card */}
-      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
+      <section className="rp-no-print rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-slate-900 sm:text-base">
@@ -519,160 +499,16 @@ export function MarketResearchPanel({ options, onGoIngest }: MarketResearchPanel
             )}
           </section>
 
-          {/* ACTIONABLE PLAYBOOK: 1) Sourcing Checklist + 2) Shopee Covers + 3) TikTok Hooks */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* Sourcing & QC Checklist */}
-            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 lg:col-span-5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-                  <ClipboardCheck className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
-                  <span>Checklist nhập hàng / chọn xưởng</span>
-                </h3>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void copyBlock(
-                      'sourcing',
-                      marketResult.playbook.product_sourcing_checklist.map((s, i) => `${i + 1}. ${s}`).join('\n'),
-                      'checklist nhập hàng',
-                    )
-                  }
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                >
-                  {copiedKey === 'sourcing' ? (
-                    <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-3 w-3" aria-hidden="true" />
-                  )}
-                  <span>{copiedKey === 'sourcing' ? 'Đã chép' : 'Sao chép'}</span>
-                </button>
-              </div>
-              <p className="mt-1 text-xs text-slate-500">
-                Kiểm tra đủ các điểm này trước khi chốt lô hàng để tránh lặp lại đúng lỗi khiến đối thủ bị ăn 1–2 sao.
-              </p>
-              <ul className="mt-3 space-y-2.5">
-                {marketResult.playbook.product_sourcing_checklist.map((item, idx) => (
-                  <li
-                    key={idx}
-                    className="flex items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50/80 p-3 text-xs leading-relaxed text-slate-800"
-                  >
-                    <span className="font-mono-num flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[11px] font-bold text-[var(--color-primary)]">
-                      {idx + 1}
-                    </span>
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-
-            {/* Shopee Cover Angles */}
-            <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 lg:col-span-7">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-                  <ImageIcon className="h-4 w-4 text-orange-600" aria-hidden="true" />
-                  <span>Góc thiết kế ảnh bìa &amp; ảnh phụ Shopee</span>
-                </h3>
-              </div>
-              <p className="mt-1 text-xs text-slate-500">
-                Đặt thẳng câu giải quyết nỗi đau đối thủ lên 3 ảnh đầu để khách nhìn vào là yên tâm bấm mua ngay.
-              </p>
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {marketResult.playbook.shopee_cover_angles.map((angle, idx) => {
-                  const key = `cover-${idx}`;
-                  const copyText = `${angle.headline}\nÝ tưởng ảnh chứng minh: ${angle.visual_proof_idea}`;
-                  return (
-                    <article
-                      key={idx}
-                      className="flex flex-col justify-between rounded-xl border border-orange-200/80 bg-orange-50/30 p-3.5"
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="rounded bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-900">
-                            Đánh vào: {angle.attacked_pain}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void copyBlock(key, copyText, `góc ảnh bìa #${idx + 1}`)}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded border border-orange-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-orange-900 hover:bg-orange-100"
-                          >
-                            {copiedKey === key ? (
-                              <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                            ) : (
-                              <Copy className="h-3 w-3" aria-hidden="true" />
-                            )}
-                            <span>{copiedKey === key ? 'Đã chép' : 'Copy'}</span>
-                          </button>
-                        </div>
-                        <p className="mt-2 text-sm font-extrabold text-slate-900">
-                          &ldquo;{angle.headline}&rdquo;
-                        </p>
-                        <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                          {angle.visual_proof_idea}
-                        </p>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            </section>
-          </div>
-
-          {/* TikTok / Reels / Ads 3-Second Video Hooks */}
-          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900 sm:text-base">
-                  <Video className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
-                  <span>Hook 3 giây mở đầu Video TikTok Shop / Reels / Ads</span>
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Mượn đúng nỗi bực mình thật của khách khi mua ở shop đối thủ để giữ chân người xem ngay 3 giây đầu tiên.
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-3.5 grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
-              {marketResult.playbook.tiktok_video_hooks.map((hook, idx) => {
-                const key = `hook-${idx}`;
-                const script = `[${hook.angle_tag} — Đánh vào: ${hook.target_pain}]\nHook 3s: "${hook.hook_3s}"\nSườn quay: ${hook.body_outline}`;
-                return (
-                  <article
-                    key={idx}
-                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-4"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-bold text-white">
-                          {hook.angle_tag}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void copyBlock(key, script, `kịch bản hook #${idx + 1}`)}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          {copiedKey === key ? (
-                            <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                          ) : (
-                            <Copy className="h-3 w-3" aria-hidden="true" />
-                          )}
-                          <span>{copiedKey === key ? 'Đã chép' : 'Copy kịch bản'}</span>
-                        </button>
-                      </div>
-                      <p className="mt-1.5 text-[11px] font-semibold text-[var(--color-primary)]">
-                        Đánh vào: {hook.target_pain}
-                      </p>
-                      <blockquote className="mt-2 rounded-lg border border-blue-200 bg-white p-2.5 text-xs font-bold leading-relaxed text-slate-900">
-                        &ldquo;{hook.hook_3s}&rdquo;
-                      </blockquote>
-                      <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                        <strong className="text-slate-800">Sườn quay:</strong> {hook.body_outline}
-                      </p>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
+          {/* Agency Playbook Deliverables: Pitch Toolbar, ROI Calculator, VOC Bank, 4-Slide Brief, 35s Video Scripts, Live Battlecard & 30-Day Roadmap */}
+          <MarketPlaybookSections
+            nicheName={marketResult.niche_name}
+            targetChannel={marketResult.target_channel}
+            competitorCount={marketResult.competitor_count}
+            totalValidReviews={marketResult.total_valid_reviews}
+            avgNegativePct={marketResult.avg_negative_pct}
+            playbook={marketResult.playbook}
+            onNotify={(title, detail) => toast.success(title, detail)}
+          />
         </div>
       )}
     </div>

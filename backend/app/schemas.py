@@ -428,14 +428,26 @@ class MarketPraiseRow(BaseModel):
 
 
 class MarketCoverAngle(BaseModel):
+    slide_slot: str = Field(
+        default="",
+        description="Vị trí slide gợi ý trên bộ ảnh Shopee (ví dụ: Ảnh 1 · Ảnh bìa kéo CTR, Ảnh 2 · Bảng thông số chặn hoàn, Ảnh 3 · Test chất liệu thật, Ảnh 4 · Quy cách đóng gói & QC)",
+    )
     headline: str = Field(
         description="Tiêu đề ngắn gọn (5-10 từ) đặt nổi bật trên ảnh bìa hoặc ảnh phụ Shopee để đánh thẳng vào nỗi đau phổ biến của đối thủ"
+    )
+    sub_headline: str = Field(
+        default="",
+        description="Dòng chữ phụ ngắn (8-14 từ) đặt ngay dưới tiêu đề chính để tăng niềm tin bằng thông số thực tế",
     )
     attacked_pain: str = Field(
         description="Nhóm lỗi ngành hàng mà góc ảnh bìa này giải quyết"
     )
     visual_proof_idea: str = Field(
         description="Ý tưởng chụp/dựng ảnh chứng minh thực tế đặt cạnh tiêu đề (1-2 câu cụ thể, dễ làm)"
+    )
+    designer_brief: str = Field(
+        default="",
+        description="Chỉ dẫn bố cục & thông số bắt buộc phải đưa lên ảnh để giao thẳng cho Designer thực hiện (1-2 câu cụ thể)",
     )
 
 
@@ -446,11 +458,71 @@ class MarketVideoHook(BaseModel):
     hook_3s: str = Field(
         description="Câu mở đầu 3 giây đầu tiên cho video TikTok Shop / Reels / Ads đánh trúng điều khách đang sợ khi mua ở shop khác"
     )
+    on_screen_text: str = Field(
+        default="",
+        description="Chữ nổi ngắn (5-9 từ) gắn trên màn hình 3 giây đầu để giữ chân người xem tắt tiếng",
+    )
     body_outline: str = Field(
-        description="Kịch bản triển khai ngắn 2-3 câu: cảnh quay chứng minh sản phẩm của mình giải quyết đúng lỗi đối thủ và lý do khách nên chọn"
+        description="Kịch bản triển khai cảnh 4-22s: quay cận cái gì và chứng minh ra sao để đập tan nỗi lo khách từng gặp ở đối thủ"
+    )
+    cta_line: str = Field(
+        default="",
+        description="Lời kêu gọi chốt đơn giây 23-35s tự nhiên gắn với lợi thế sản phẩm (KHÔNG bịa mã giảm giá hay cam kết ngoài dữ liệu)",
+    )
+    compliance_note: str = Field(
+        default="",
+        description="Lưu ý tuân thủ kiểm duyệt TikTok Shop / Shopee Ads (tránh từ cấm tuyệt đối như 100%, tốt nhất, vĩnh viễn, chữa dứt...)",
     )
     target_pain: str = Field(
         description="Nhóm lỗi ngành hàng làm chất liệu cho hook này"
+    )
+
+
+class MarketRootCauseItem(BaseModel):
+    parent_category: str = Field(
+        description="Nhóm lỗi cha trong 7 nhóm chuẩn"
+    )
+    sub_issue: str = Field(
+        description="Tên nguyên nhân gốc cụ thể rút từ trích dẫn khách hàng (ví dụ: Vải mỏng hơn định lượng công bố, Bo cổ bai dão sau lần giặt đầu)"
+    )
+    severity: Literal["Chí mạng", "Cao", "Trung bình"] = Field(
+        description="Mức độ ảnh hưởng tới tỷ lệ hoàn hàng & điểm sao"
+    )
+    customer_language: str = Field(
+        description="Cụm từ nguyên văn / ngôn ngữ đời thường khách Việt hay dùng để đưa thẳng vào tiêu đề Ads, SEO & kịch bản"
+    )
+    business_impact: str = Field(
+        description="Tác động thực tế tới tỷ lệ hoàn đơn, CTR hoặc chi phí Ads (1 câu sắc nét)"
+    )
+
+
+class LiveObjectionCard(BaseModel):
+    customer_objection: str = Field(
+        description="Câu hỏi khó hoặc nghi ngờ khách hay bình luận trực tiếp trên Livestream / Inbox (rút từ lỗi 1-2 sao đối thủ)"
+    )
+    source_pain: str = Field(
+        description="Nhóm lỗi đối thủ làm phát sinh nghi ngờ này"
+    )
+    host_reply_script: str = Field(
+        description="Lời đáp mẫu 2-3 câu tự nhiên cho Host Live / CSKH đọc ngay để gỡ rào cản mua hàng (KHÔNG bịa chính sách ngoài dữ liệu)"
+    )
+    live_demo_action: str = Field(
+        description="Thao tác tay Host phải làm ngay trước camera để chứng minh trực quan (ví dụ: cân áo trên cân tiểu ly, kéo bo cổ, giơ thước đo)"
+    )
+
+
+class AgencyActionSprint(BaseModel):
+    phase: str = Field(
+        description="Giai đoạn triển khai (ví dụ: Tuần 1 · Khóa máu hoàn đơn, Tuần 2 · Chuẩn hóa bộ ảnh & SEO, Tuần 3-4 · Bùng nổ Video Ads & Livestream)"
+    )
+    owner_team: str = Field(
+        description="Bộ phận phụ trách (ví dụ: Kho / Sourcing & QC, Design & SEO Sàn, Creative / KOC / Ads, Livestream & CSKH)"
+    )
+    deliverables: str = Field(
+        description="Đầu việc cụ thể bàn giao trong giai đoạn này (2-3 câu thực chiến, không viết lý thuyết)"
+    )
+    target_kpi: str = Field(
+        description="Chỉ số đo lường hiệu quả thực tế để báo cáo chủ shop/Brand (1 câu ngắn gọn)"
     )
 
 
@@ -458,14 +530,26 @@ class MarketPlaybookLLMOutput(BaseModel):
     market_summary: str = Field(
         description="Phân tích điều hành 3-4 câu về bức tranh chung của nhóm đối thủ: đâu là lỗi hệ thống cả thị trường đang vướng và cơ hội lớn nhất để vượt lên"
     )
+    root_cause_clusters: list[MarketRootCauseItem] = Field(
+        default_factory=list,
+        description="4-6 cụm nguyên nhân gốc cụ thể tách sâu từ 7 nhóm lỗi lớn kèm ngôn ngữ nguyên văn khách hay dùng (VOC) và tác động kinh doanh",
+    )
     product_sourcing_checklist: list[str] = Field(
         description="4-6 tiêu chí cụ thể cần kiểm tra khi nhập hàng, chọn xưởng hoặc đóng gói để không dính các lỗi hệ thống của đối thủ (mỗi ý 1-2 câu)"
     )
     shopee_cover_angles: list[MarketCoverAngle] = Field(
-        description="3-4 góc thiết kế ảnh bìa / ảnh thông số Shopee đánh thẳng vào tử huyệt đối thủ và nhấn mạnh lý do khách chốt đơn"
+        description="4 góc thiết kế bộ ảnh Shopee theo từng vị trí slide (Ảnh 1 Bìa, Ảnh 2 Thông số/Size, Ảnh 3 Test thật, Ảnh 4 Đóng gói/QC) kèm brief cho Designer"
     )
     tiktok_video_hooks: list[MarketVideoHook] = Field(
-        description="3-4 hook 3 giây mở đầu video TikTok Shop / Reels / chạy Ads kèm sườn quay ngắn dựa trên nỗi đau thật của khách"
+        description="3-4 kịch bản video ngắn 35s hoàn chỉnh (Hook 3s + chữ nổi màn hình + cảnh chứng minh 4-22s + CTA 23-35s + lưu ý tránh từ cấm Ads)"
+    )
+    live_objection_battlecard: list[LiveObjectionCard] = Field(
+        default_factory=list,
+        description="4 câu xử lý từ chối khó trên Livestream / CSKH rút thẳng từ lỗi 1-2 sao đối thủ kèm thao tác chứng minh trực tiếp trước camera",
+    )
+    execution_roadmap: list[AgencyActionSprint] = Field(
+        default_factory=list,
+        description="3-4 mốc lộ trình triển khai 30 ngày phân rõ phòng ban (Kho/QC, Design/SEO, Creative/Ads, Live/CSKH) và KPI kiểm chứng",
     )
     positioning_tip: str = Field(
         description="2-3 câu gợi ý định vị thông điệp bán hàng khác biệt so với nhóm đối thủ này (KHÔNG tự bịa giá bán hay % giảm giá)"

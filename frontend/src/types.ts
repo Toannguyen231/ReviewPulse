@@ -248,23 +248,54 @@ export interface MarketPraiseRow {
 }
 
 export interface MarketCoverAngle {
+  slide_slot?: string;
   headline: string;
+  sub_headline?: string;
   attacked_pain: string;
   visual_proof_idea: string;
+  designer_brief?: string;
 }
 
 export interface MarketVideoHook {
   angle_tag: string;
   hook_3s: string;
+  on_screen_text?: string;
   body_outline: string;
+  cta_line?: string;
+  compliance_note?: string;
   target_pain: string;
+}
+
+export interface MarketRootCauseItem {
+  parent_category: string;
+  sub_issue: string;
+  severity: 'Chí mạng' | 'Cao' | 'Trung bình';
+  customer_language: string;
+  business_impact: string;
+}
+
+export interface LiveObjectionCard {
+  customer_objection: string;
+  source_pain: string;
+  host_reply_script: string;
+  live_demo_action: string;
+}
+
+export interface AgencyActionSprint {
+  phase: string;
+  owner_team: string;
+  deliverables: string;
+  target_kpi: string;
 }
 
 export interface MarketPlaybook {
   market_summary: string;
+  root_cause_clusters?: MarketRootCauseItem[];
   product_sourcing_checklist: string[];
   shopee_cover_angles: MarketCoverAngle[];
   tiktok_video_hooks: MarketVideoHook[];
+  live_objection_battlecard?: LiveObjectionCard[];
+  execution_roadmap?: AgencyActionSprint[];
   positioning_tip: string;
 }
 

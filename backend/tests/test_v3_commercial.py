@@ -526,9 +526,15 @@ def test_public_share_market_report_and_demo_showcase(client, other):
             demo_body = demo.json()
             assert demo_body["is_demo"] is True and demo_body["kind"] == "market"
             assert demo_body["market_report"]["competitor_count"] == 3
-            assert len(demo_body["market_report"]["playbook"]["shopee_cover_angles"]) == 3
-            assert len(demo_body["market_report"]["playbook"]["tiktok_video_hooks"]) == 3
-            assert len(demo_body["market_report"]["playbook"]["product_sourcing_checklist"]) >= 3
+            demo_pb = demo_body["market_report"]["playbook"]
+            assert len(demo_pb["shopee_cover_angles"]) == 4
+            assert all(a["slide_slot"] and a["designer_brief"] for a in demo_pb["shopee_cover_angles"])
+            assert len(demo_pb["tiktok_video_hooks"]) == 3
+            assert all(h["on_screen_text"] and h["cta_line"] and h["compliance_note"] for h in demo_pb["tiktok_video_hooks"])
+            assert len(demo_pb["root_cause_clusters"]) >= 4
+            assert len(demo_pb["live_objection_battlecard"]) >= 4
+            assert len(demo_pb["execution_roadmap"]) >= 3
+            assert len(demo_pb["product_sourcing_checklist"]) >= 3
         assert anon.get("/api/public/share/invalid token!").status_code == 404
 
     # Real 3-competitor Market Research report -> persist -> share -> verify -> revoke
@@ -546,6 +552,12 @@ def test_public_share_market_report_and_demo_showcase(client, other):
         },
     )
     assert market_res.status_code == 200, market_res.text
+    market_pb = market_res.json()["playbook"]
+    assert len(market_pb["root_cause_clusters"]) >= 1
+    assert len(market_pb["live_objection_battlecard"]) >= 1
+    assert len(market_pb["execution_roadmap"]) >= 3
+    assert all(a["slide_slot"] and a["designer_brief"] for a in market_pb["shopee_cover_angles"])
+    assert all(h["on_screen_text"] and h["cta_line"] and h["compliance_note"] for h in market_pb["tiktok_video_hooks"])
     report_id = market_res.json()["report_id"]
     assert report_id
 
