@@ -103,10 +103,10 @@ test('Popup defaults and blank fields use production ReviewPulse services', asyn
   const ext = extension();
   await ext.init();
   assert.equal(ext.fields['backend-url'].value, 'https://reviewpulse-al3u.onrender.com');
-  assert.equal(ext.fields['dashboard-url'].value, 'https://review-pulse-rho.vercel.app');
+  assert.equal(ext.fields['dashboard-url'].value, 'https://reviewpulse.ap.vn');
   await ext.save('', '');
   assert.equal(ext.stored.backendUrl, 'https://reviewpulse-al3u.onrender.com');
-  assert.equal(ext.stored.dashboardUrl, 'https://review-pulse-rho.vercel.app');
+  assert.equal(ext.stored.dashboardUrl, 'https://reviewpulse.ap.vn');
   assert.equal(ext.calls[0].url, 'https://reviewpulse-al3u.onrender.com/api/health');
 });
 

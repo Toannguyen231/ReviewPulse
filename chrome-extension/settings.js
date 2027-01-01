@@ -1,7 +1,7 @@
 // Shared by the MV3 service worker and the popup. Only the API needs host access.
 const DEFAULT_SETTINGS = {
   backendUrl: 'https://reviewpulse-al3u.onrender.com',
-  dashboardUrl: 'https://review-pulse-rho.vercel.app',
+  dashboardUrl: 'https://reviewpulse.ap.vn',
   autoOpenDashboard: true,
 };
 

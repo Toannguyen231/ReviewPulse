@@ -215,7 +215,7 @@ export function HeroAppFrame({ platform }: { platform: LandingPlatformId }) {
             <span className="h-2.5 w-2.5 rounded-full bg-lp-neutral-mark" />
           </span>
           <span className="font-lp-mono hidden text-xs text-lp-muted-fg sm:inline">
-            review-pulse-rho.vercel.app/overview
+            reviewpulse.ap.vn/overview
           </span>
         </div>
         <div className="flex items-center gap-3">

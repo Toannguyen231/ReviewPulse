@@ -1136,7 +1136,7 @@ export function LandingPage({ onOpenAuth, onOpenPublicDemo }: LandingPageProps) 
           </div>
 
           <div className="mt-14 flex flex-col gap-2 border-t border-lp-border pt-6 text-sm text-lp-muted-fg sm:flex-row sm:items-center sm:justify-between">
-            <p>© 2026 ReviewPulse VN · review-pulse-rho.vercel.app</p>
+            <p>© 2026 ReviewPulse VN · reviewpulse.ap.vn</p>
             <p>Shopee · TikTok Shop · AI tiếng Việt</p>
           </div>
         </div>
