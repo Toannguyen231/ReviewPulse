@@ -10,8 +10,9 @@ Tài liệu này chứa sẵn nội dung chuẩn (tiếng Việt & tiếng Anh) 
 - **Danh mục (Category):** `Productivity` / `Shopping` (Edge: `Productivity`, Chrome: `Workflow & Planning` hoặc `Shopping`)
 - **Ngôn ngữ chính:** Tiếng Việt (`vi`) — kèm bản tiếng Anh (`en`) cho người duyệt quốc tế
 - **Phiên bản:** `2.4.1`
-- **Trang chủ (Homepage / Website):** `https://reviewpulse.ap.vn` *(hoặc URL chính thức hiện tại `https://review-pulse-rho.vercel.app`)*
-- **Email hỗ trợ:** *(điền email hỗ trợ chính thức của bạn, ví dụ `support@reviewpulse.ap.vn` hoặc Gmail quản trị)*
+- **Trang chủ (Homepage / Website):** `https://reviewpulse.ap.vn`
+- **Chính sách quyền riêng tư (Privacy Policy URL):** `https://reviewpulse.ap.vn/privacy.html`
+- **Email hỗ trợ:** `ngoctoann06@gmail.com` *(hoặc email hỗ trợ chính thức của bạn)*
 
 ---
 
