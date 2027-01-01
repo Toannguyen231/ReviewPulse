@@ -1,0 +1,4 @@
+/demo /index.html 200
+/login /index.html 200
+/register /index.html 200
+/share/* /index.html 200
