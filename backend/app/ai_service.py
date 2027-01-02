@@ -59,6 +59,33 @@ PUBLIC_AI_BRAND = "Gemini"
 PUBLIC_FALLBACK_BRAND = "Bộ phân tích tiêu chuẩn"
 BATCH_SIZE = 35
 
+_LLM_CTRL_EMOJI_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\U00010000-\U0010ffff]")
+_LLM_SECRET_RE = re.compile(
+    r"AIza[0-9A-Za-z_-]{16,}"
+    r"|\bsk-[A-Za-z0-9_-]{16,}"
+    r"|\bre_[A-Za-z0-9_-]{16,}"
+    r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"|\b\d{7,}:[A-Za-z0-9_-]{20,}"
+    r"|\bpostgres(?:ql)?://[^\s]+"
+)
+_LLM_EXTERNAL_URL_RE = re.compile(
+    r"https?://(?!(?:review-pulse-rho\.vercel\.app|reviewpulse\.ap\.vn)(?:[/?#]|$|\s))[^\s)\]}\"'<>]+",
+    re.IGNORECASE,
+)
+_LLM_MODEL_ID_RE = re.compile(r"\bgemini-[0-9][0-9a-zA-Z._-]*", re.IGNORECASE)
+
+
+def _scrub_llm_text(text: str, *, max_len: int = 0) -> str:
+    """Scrub secret-shaped strings, untrusted URLs, raw model IDs, control chars, and emojis from LLM output."""
+    cleaned = _LLM_CTRL_EMOJI_RE.sub("", text or "")
+    cleaned = _LLM_SECRET_RE.sub("[nội dung bị chặn]", cleaned)
+    cleaned = _LLM_EXTERNAL_URL_RE.sub("[liên kết đã ẩn]", cleaned)
+    cleaned = _LLM_MODEL_ID_RE.sub(PUBLIC_AI_BRAND, cleaned)
+    cleaned = cleaned.strip()
+    if max_len > 0 and len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 3].rstrip() + "..."
+    return cleaned
+
 # Keyword lexicons for Smart Demo Mock (multi-industry Vietnamese e-commerce reviews)
 CATEGORY_KEYWORDS: dict[str, list[str]] = {
     "Đóng gói & Bảo quản": [
@@ -668,6 +695,7 @@ def classify_batch_gemini(
         if item is not None:
             valid_cats = [c for c in item.categories if c in ISSUE_CATEGORIES]
             item.categories = valid_cats[:2] if valid_cats else ["Khác"]
+            item.summary_point = _scrub_llm_text(item.summary_point, max_len=140)
             if not item.key_quote or item.key_quote not in row["comment"]:
                 item.key_quote = _extract_key_quote(row["comment"])
             output.append(item)
@@ -755,7 +783,21 @@ def generate_action_report_gemini(
     if not response.text:
         raise RuntimeError("Gemini API không trả về báo cáo.")
 
-    return ActionReportOutput.model_validate_json(response.text)
+    parsed = ActionReportOutput.model_validate_json(response.text)
+    return ActionReportOutput(
+        top_weaknesses_summary=[_scrub_llm_text(s) for s in parsed.top_weaknesses_summary],
+        top_strengths_summary=[_scrub_llm_text(s) for s in parsed.top_strengths_summary],
+        recommendations=[
+            ActionRecommendation(
+                priority=rec.priority,
+                area=_scrub_llm_text(rec.area),
+                title=_scrub_llm_text(rec.title),
+                concrete_action=_scrub_llm_text(rec.concrete_action),
+                copywriting_fix=_scrub_llm_text(rec.copywriting_fix),
+            )
+            for rec in parsed.recommendations
+        ],
+    )
 
 
 def split_batches(items: list[dict[str, Any]], batch_size: int = BATCH_SIZE) -> list[list[dict[str, Any]]]:
@@ -776,7 +818,7 @@ def classify_batch_with_fallback(
         return items, True, None
     except Exception as exc:
         logger.warning("Gemini batch failed, falling back to demo mock: %s", type(exc).__name__)
-        return classify_batch_demo(batch), False, str(exc)
+        return classify_batch_demo(batch), False, type(exc).__name__
 
 
 def generate_report_with_fallback(
@@ -792,7 +834,7 @@ def generate_report_with_fallback(
         return report, True, None
     except Exception as exc:
         logger.warning("Gemini report failed, falling back to demo mock: %s", type(exc).__name__)
-        return generate_action_report_demo(report_context), False, str(exc)
+        return generate_action_report_demo(report_context), False, type(exc).__name__
 
 
 # ============================================================
@@ -948,7 +990,20 @@ def rewrite_listing_gemini(
     response = _generate(api_key, model_name, prompt, ListingRewriteLLMOutput, 0.25)
     if not response.text:
         raise RuntimeError("Gemini API không trả về nội dung viết lại mô tả.")
-    return ListingRewriteLLMOutput.model_validate_json(response.text)
+    parsed = ListingRewriteLLMOutput.model_validate_json(response.text)
+    return ListingRewriteLLMOutput(
+        critique_points=[_scrub_llm_text(s) for s in parsed.critique_points],
+        optimized_title=_scrub_llm_text(parsed.optimized_title, max_len=140),
+        hook_bullets=[_scrub_llm_text(s) for s in parsed.hook_bullets],
+        full_description=_scrub_llm_text(parsed.full_description),
+        faq_items=[
+            ListingFaqItem(
+                question=_scrub_llm_text(f.question),
+                answer=_scrub_llm_text(f.answer),
+            )
+            for f in parsed.faq_items
+        ],
+    )
 
 
 def rewrite_listing_with_fallback(
@@ -1250,12 +1305,12 @@ def analyze_vision_gemini(
                 severity=f.severity,
                 responsibility=responsibility,
                 is_relevant_evidence=is_relevant,
-                visual_evidence=f.visual_evidence.strip(),
-                suggested_fix=f.suggested_fix.strip(),
-                public_reply=(f.public_reply or "").strip() or _default_public_reply(category, responsibility),
-                internal_zalo_note=(f.internal_zalo_note or "").strip() or _default_zalo_note(display_name, category, responsibility, f.severity),
-                dispute_hint=(f.dispute_hint or "").strip(),
-                confidence_note=f.confidence_note.strip(),
+                visual_evidence=_scrub_llm_text(f.visual_evidence),
+                suggested_fix=_scrub_llm_text(f.suggested_fix),
+                public_reply=_scrub_llm_text(f.public_reply) or _default_public_reply(category, responsibility),
+                internal_zalo_note=_scrub_llm_text(f.internal_zalo_note) or _default_zalo_note(display_name, category, responsibility, f.severity),
+                dispute_hint=_scrub_llm_text(f.dispute_hint),
+                confidence_note=_scrub_llm_text(f.confidence_note),
                 source_url=str(src_img.get("source_url") or ""),
                 review_comment=str(src_img.get("review_comment") or ""),
                 rating=src_img.get("rating"),
@@ -1263,8 +1318,8 @@ def analyze_vision_gemini(
             )
         )
     return VisionBatchOutput(
-        overall_verdict=parsed.overall_verdict.strip(),
-        batch_zalo_summary=(parsed.batch_zalo_summary or "").strip(),
+        overall_verdict=_scrub_llm_text(parsed.overall_verdict),
+        batch_zalo_summary=_scrub_llm_text(parsed.batch_zalo_summary),
         findings=normalized_findings,
     )
 
@@ -1681,7 +1736,63 @@ def generate_market_playbook_gemini(
     )
     if not response.text:
         raise RuntimeError("Gemini API không trả về kế hoạch ngành hàng.")
-    return MarketPlaybookLLMOutput.model_validate_json(response.text)
+    parsed = MarketPlaybookLLMOutput.model_validate_json(response.text)
+    return MarketPlaybookLLMOutput(
+        market_summary=_scrub_llm_text(parsed.market_summary),
+        root_cause_clusters=[
+            MarketRootCauseItem(
+                parent_category=_scrub_llm_text(rc.parent_category),
+                sub_issue=_scrub_llm_text(rc.sub_issue),
+                severity=rc.severity,
+                customer_language=_scrub_llm_text(rc.customer_language),
+                business_impact=_scrub_llm_text(rc.business_impact),
+            )
+            for rc in parsed.root_cause_clusters
+        ],
+        product_sourcing_checklist=[_scrub_llm_text(s) for s in parsed.product_sourcing_checklist],
+        shopee_cover_angles=[
+            MarketCoverAngle(
+                slide_slot=_scrub_llm_text(c.slide_slot),
+                headline=_scrub_llm_text(c.headline),
+                sub_headline=_scrub_llm_text(c.sub_headline),
+                attacked_pain=_scrub_llm_text(c.attacked_pain),
+                visual_proof_idea=_scrub_llm_text(c.visual_proof_idea),
+                designer_brief=_scrub_llm_text(c.designer_brief),
+            )
+            for c in parsed.shopee_cover_angles
+        ],
+        tiktok_video_hooks=[
+            MarketVideoHook(
+                angle_tag=_scrub_llm_text(h.angle_tag),
+                hook_3s=_scrub_llm_text(h.hook_3s),
+                on_screen_text=_scrub_llm_text(h.on_screen_text),
+                body_outline=_scrub_llm_text(h.body_outline),
+                cta_line=_scrub_llm_text(h.cta_line),
+                compliance_note=_scrub_llm_text(h.compliance_note),
+                target_pain=_scrub_llm_text(h.target_pain),
+            )
+            for h in parsed.tiktok_video_hooks
+        ],
+        live_objection_battlecard=[
+            LiveObjectionCard(
+                customer_objection=_scrub_llm_text(card.customer_objection),
+                source_pain=_scrub_llm_text(card.source_pain),
+                host_reply_script=_scrub_llm_text(card.host_reply_script),
+                live_demo_action=_scrub_llm_text(card.live_demo_action),
+            )
+            for card in parsed.live_objection_battlecard
+        ],
+        execution_roadmap=[
+            AgencyActionSprint(
+                phase=_scrub_llm_text(sp.phase),
+                owner_team=_scrub_llm_text(sp.owner_team),
+                deliverables=_scrub_llm_text(sp.deliverables),
+                target_kpi=_scrub_llm_text(sp.target_kpi),
+            )
+            for sp in parsed.execution_roadmap
+        ],
+        positioning_tip=_scrub_llm_text(parsed.positioning_tip),
+    )
 
 
 def analyze_market_with_fallback(

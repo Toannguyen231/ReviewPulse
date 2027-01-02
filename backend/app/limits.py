@@ -47,6 +47,8 @@ AUTH_PER_IP = {
     "/api/billing/redeem-code": 10,
     "/api/billing/preview-code": 20,
     "/api/alerts/test": 15,
+    "/api/assistant/chat": 25,
+    "/api/alerts/monitor-check": 30,
 }
 AI_ROUTES = {
     "/api/analyze/sync", "/api/analyze/stream", "/api/analyze/extension",
@@ -337,6 +339,15 @@ def _check_minute(scope: str, subject: str, limit: int) -> None:
         )
 
 
+def _daily_register_ip_limit() -> int:
+    raw = os.getenv("MAX_REGISTRATIONS_PER_IP_DAY", "15").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return 15
+    return max(1, min(10_000, value))
+
+
 def check_ip_limit(request: Request) -> None:
     # Uvicorn resolves trusted proxies. Never read client-supplied forwarding headers here.
     path = request.scope["path"].removeprefix(request.scope.get("root_path", ""))
@@ -353,6 +364,16 @@ def check_ip_limit(request: Request) -> None:
     address = request.client.host if request.client else "unknown"
     subject = hmac.digest(signing_key().encode(), address.encode(), "sha256").hex()
     _check_minute(scope, subject, limit)
+    if path == "/api/auth/register":
+        now = int(_now().timestamp())
+        day_end = next_midnight_timestamp()
+        if not storage.reserve_usage("register_ip_day", subject, now, day_end, _daily_register_ip_limit()):
+            wait = max(60, day_end - now)
+            raise HTTPException(
+                429,
+                "Địa chỉ mạng này đã đạt giới hạn đăng ký tài khoản trong ngày. Vui lòng thử lại sau.",
+                headers={"Retry-After": str(wait)},
+            )
 
 
 def _limited_shop(shop: CurrentShop) -> AuthSession:

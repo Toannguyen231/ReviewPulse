@@ -124,7 +124,7 @@ export function MarketResearchPanel({ options, onGoIngest }: MarketResearchPanel
               Chọn 2–5 sản phẩm đối thủ cùng ngách để soi gộp thị trường
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Hệ thống gộp số liệu chính xác bằng Python để tìm lỗi cả ngành đang dính, sau đó xuất checklist nhập hàng, góc ảnh bìa Shopee và kịch bản hook video TikTok.
+              Hệ thống tự động thống kê số liệu chính xác để lộ rõ lỗi cả ngành đang dính, rồi xuất trọn bộ brief ảnh bìa Shopee, kịch bản video 35s TikTok và bảng xử lý từ chối Livestream.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -340,8 +340,8 @@ export function MarketResearchPanel({ options, onGoIngest }: MarketResearchPanel
                   >
                     <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                     {marketResult.mode === 'gemini_live'
-                      ? 'Kế hoạch chiến lược AI + Số liệu Python chính xác'
-                      : 'Số liệu Python chính xác + Khung kịch bản tiêu chuẩn'}
+                      ? 'Kế hoạch chiến lược AI + Số liệu thống kê chính xác'
+                      : 'Số liệu thống kê chính xác + Khung kịch bản tiêu chuẩn'}
                   </span>
                   <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
                     {marketResult.target_channel}

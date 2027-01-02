@@ -12,7 +12,7 @@ import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Literal
+from typing import Any, Callable, Iterator, Literal, Sequence
 
 import psycopg
 from psycopg import sql
@@ -601,6 +601,35 @@ def _normalize_user_row(row: Any) -> dict[str, Any]:
     }
 
 
+def _inherit_identity_usage(
+    db: Database, user_id: str, identity_hashes: Sequence[str],
+) -> None:
+    """Carry over active periodic usage counters from a previously self-deleted matching identity."""
+    clean_hashes = [h for h in dict.fromkeys(identity_hashes) if h]
+    if not clean_hashes:
+        return
+    now_ts = int(time.time())
+    placeholders = ",".join("?" for _ in clean_hashes)
+    rows = db.execute(
+        f"""SELECT scope, expires_at, MAX(used) AS max_used
+            FROM usage_counters
+            WHERE subject IN ({placeholders})
+              AND scope IN ('analysis', 'tools', 'assistant_chat')
+              AND expires_at > ?
+            GROUP BY scope, expires_at""",
+        tuple(clean_hashes) + (now_ts,),
+    ).fetchall()
+    for row in rows:
+        db.execute(
+            """INSERT INTO usage_counters (scope, subject, expires_at, used)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(scope, subject, expires_at) DO UPDATE SET
+                   used = CASE WHEN usage_counters.used > excluded.used
+                               THEN usage_counters.used ELSE excluded.used END""",
+            (row["scope"], user_id, int(row["expires_at"]), int(row["max_used"])),
+        )
+
+
 def create_user(
     email: str,
     password_hash: str,
@@ -609,6 +638,7 @@ def create_user(
     primary_platform: str = "Shopee",
     industry: str = "",
     contact_phone: str = "",
+    identity_hashes: Sequence[str] = (),
 ) -> dict[str, Any] | None:
     user_id = uuid.uuid4().hex
     safe_platform = (
@@ -637,6 +667,7 @@ def create_user(
         )
         if not inserted.rowcount:
             return None
+        _inherit_identity_usage(db, user_id, identity_hashes)
         row = db.execute(
             """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at,
                       credit_balance, credit_expires_at, is_active
@@ -685,7 +716,13 @@ def get_user_auth_record(user_id: str) -> dict[str, Any] | None:
         return {**_normalize_user_row(row), "google_sub": row["google_sub"]}
 
 
-def find_or_create_oauth_user(email: str, subject: str, allow_signup: bool) -> dict[str, Any] | None:
+def find_or_create_oauth_user(
+    email: str,
+    subject: str,
+    allow_signup: bool,
+    *,
+    identity_hashes: Sequence[str] = (),
+) -> dict[str, Any] | None:
     """Google identifies users by subject. Never link a password account by matching email."""
     with _connect() as db:
         # Backfill google_sub for pre-migration Google-only accounts (!google-oauth-only cannot be registered via password).
@@ -696,11 +733,14 @@ def find_or_create_oauth_user(email: str, subject: str, allow_signup: bool) -> d
             (subject, email, subject),
         )
         if allow_signup:
-            db.execute(
+            new_id = uuid.uuid4().hex
+            inserted = db.execute(
                 """INSERT INTO users (id, email, password_hash, created_at, google_sub)
                    VALUES (?, ?, '!google-oauth-only', ?, ?) ON CONFLICT DO NOTHING""",
-                (uuid.uuid4().hex, email, _now(), subject),
+                (new_id, email, _now(), subject),
             )
+            if inserted.rowcount:
+                _inherit_identity_usage(db, new_id, identity_hashes)
         row = db.execute(
             """SELECT id, email, display_name, password_hash, role, plan, plan_expires_at,
                       credit_balance, credit_expires_at, is_active FROM users
@@ -1044,7 +1084,7 @@ def export_user_account_data(user_id: str) -> dict[str, Any] | None:
     }
 
 
-def delete_own_account(user_id: str) -> bool:
+def delete_own_account(user_id: str, *, identity_hashes: Sequence[str] = ()) -> bool:
     """Allow non-admin shops without approved accounting orders to permanently delete their own account."""
     with _billing_write() as db:
         user = _locked_user(db, user_id)
@@ -1061,6 +1101,37 @@ def delete_own_account(user_id: str) -> bool:
                 "Tài khoản đã có đơn thanh toán đã duyệt cần lưu trữ kế toán. "
                 "Hãy xóa báo cáo hoặc liên hệ hỗ trợ để khóa tài khoản."
             )
+        clean_hashes = [h for h in dict.fromkeys(identity_hashes) if h]
+        if clean_hashes:
+            now_ts = int(time.time())
+            now_iso = _now()
+            active_usage = db.execute(
+                """SELECT scope, expires_at, used FROM usage_counters
+                   WHERE subject = ?
+                     AND scope IN ('analysis', 'tools', 'assistant_chat')
+                     AND expires_at > ?""",
+                (user_id, now_ts),
+            ).fetchall()
+            direct_promos = db.execute(
+                "SELECT code FROM promo_redemptions WHERE user_id = ? AND order_code = ''",
+                (user_id,),
+            ).fetchall()
+            for id_hash in clean_hashes:
+                for urow in active_usage:
+                    db.execute(
+                        """INSERT INTO usage_counters (scope, subject, expires_at, used)
+                           VALUES (?, ?, ?, ?)
+                           ON CONFLICT(scope, subject, expires_at) DO UPDATE SET
+                               used = CASE WHEN usage_counters.used > excluded.used
+                                           THEN usage_counters.used ELSE excluded.used END""",
+                        (urow["scope"], id_hash, int(urow["expires_at"]), int(urow["used"])),
+                    )
+                for prow in direct_promos:
+                    db.execute(
+                        """INSERT INTO identity_promo_claims (code, identity_hash, claimed_at)
+                           VALUES (?, ?, ?) ON CONFLICT(code, identity_hash) DO NOTHING""",
+                        (prow["code"], id_hash, now_iso),
+                    )
         pending_promos = db.execute(
             "SELECT promo_code FROM billing_orders WHERE user_id = ? AND status = 'pending' AND promo_code <> ''",
             (user_id,),
@@ -1552,6 +1623,14 @@ def _init_billing(db: Database, identity: str) -> None:
             PRIMARY KEY (code, user_id)
         )
     """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS identity_promo_claims (
+            code TEXT NOT NULL REFERENCES promo_codes(code) ON DELETE CASCADE,
+            identity_hash TEXT NOT NULL,
+            claimed_at TEXT NOT NULL,
+            PRIMARY KEY (code, identity_hash)
+        )
+    """)
 
 
 @contextmanager
@@ -1675,7 +1754,12 @@ def _check_plan_change(user: dict[str, Any], target_plan: str) -> None:
             raise BillingConflict("Bạn đang dùng gói cao hơn còn hiệu lực. Chỉ có thể gia hạn cùng gói hoặc nâng cấp.")
 
 
-def create_billing_order(user_id: str, inp: CreateBillingOrderInput) -> BillingOrderItem:
+def create_billing_order(
+    user_id: str,
+    inp: CreateBillingOrderInput,
+    *,
+    identity_hashes: Sequence[str] = (),
+) -> BillingOrderItem:
     with _billing_write() as db:
         settings = _billing_settings(db, lock=True)
         if not settings["payments_enabled"] or not all(settings[key] for key in _BANK_FIELDS):
@@ -1710,7 +1794,9 @@ def create_billing_order(user_id: str, inp: CreateBillingOrderInput) -> BillingO
         discount_vnd = 0
         promo_code = inp.promo_code.strip().upper()
         if promo_code:
-            promo = _validate_promo_row(db, user_id, promo_code, lock=True)
+            promo = _validate_promo_row(
+                db, user_id, promo_code, lock=True, identity_hashes=identity_hashes
+            )
             if promo["kind"] != "discount_pct":
                 raise BillingConflict("Đây là mã kích hoạt trực tiếp. Hãy dùng ở ô Kích hoạt Giftcode.")
             if promo["target_plan"] not in ("any", inp.target_plan):
@@ -2431,7 +2517,14 @@ def admin_toggle_promo_code(actor_id: str, code: str, is_active: bool) -> PromoC
         return _promo_item(row)
 
 
-def _validate_promo_row(db: Database, user_id: str, code: str, *, lock: bool = False) -> dict[str, Any]:
+def _validate_promo_row(
+    db: Database,
+    user_id: str,
+    code: str,
+    *,
+    lock: bool = False,
+    identity_hashes: Sequence[str] = (),
+) -> dict[str, Any]:
     now = int(time.time())
     row = db.execute(
         "SELECT * FROM promo_codes WHERE code = ?" + (" FOR UPDATE" if lock and db.postgres else ""),
@@ -2449,13 +2542,26 @@ def _validate_promo_row(db: Database, user_id: str, code: str, *, lock: bool = F
     ).fetchone()
     if already:
         raise BillingConflict("Shop của bạn đã sử dụng mã ưu đãi này rồi.")
+    clean_hashes = [h for h in dict.fromkeys(identity_hashes) if h]
+    if clean_hashes:
+        placeholders = ",".join("?" for _ in clean_hashes)
+        claimed_prev = db.execute(
+            f"SELECT 1 FROM identity_promo_claims WHERE code = ? AND identity_hash IN ({placeholders}) LIMIT 1",
+            (code,) + tuple(clean_hashes),
+        ).fetchone()
+        if claimed_prev:
+            raise BillingConflict("Shop của bạn đã sử dụng mã ưu đãi này rồi.")
     return dict(row)
 
 
-def preview_promo_code(user_id: str, raw_code: str) -> PromoPreviewResponse:
+def preview_promo_code(
+    user_id: str, raw_code: str, *, identity_hashes: Sequence[str] = (),
+) -> PromoPreviewResponse:
     code = raw_code.strip().upper()
     with _connect() as db:
-        row = _validate_promo_row(db, user_id, code, lock=False)
+        row = _validate_promo_row(
+            db, user_id, code, lock=False, identity_hashes=identity_hashes
+        )
         return PromoPreviewResponse(
             code=str(row["code"]),
             kind=row["kind"],
@@ -2467,7 +2573,9 @@ def preview_promo_code(user_id: str, raw_code: str) -> PromoPreviewResponse:
         )
 
 
-def redeem_gift_code(user_id: str, raw_code: str) -> RedeemCodeResponse:
+def redeem_gift_code(
+    user_id: str, raw_code: str, *, identity_hashes: Sequence[str] = (),
+) -> RedeemCodeResponse:
     code = raw_code.strip().upper()
     with _billing_write() as db:
         user = _locked_user(db, user_id)
@@ -2475,7 +2583,9 @@ def redeem_gift_code(user_id: str, raw_code: str) -> RedeemCodeResponse:
             raise BillingConflict("Tài khoản không khả dụng.")
         if user["role"] == "admin":
             raise BillingConflict("Tài khoản Quản trị viên đã có đặc quyền gói cao nhất.")
-        promo = _validate_promo_row(db, user_id, code, lock=True)
+        promo = _validate_promo_row(
+            db, user_id, code, lock=True, identity_hashes=identity_hashes
+        )
         if promo["kind"] == "discount_pct":
             raise BillingConflict("Đây là mã giảm giá chuyển khoản. Hãy áp dụng khi tạo đơn nâng cấp bên dưới.")
 

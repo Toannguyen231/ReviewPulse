@@ -33,7 +33,7 @@ _PROBE_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE | re.UNICODE,
     ),
     re.compile(
-        r"(?:gemini_api_key|auth_secret|database_url|admin_user_id|smtp_pass|google_client_secret|"
+        r"(?:gemini_api_key|auth_secret|jwt_secret_key|resend_api_key|smtp_password|smtp_user|database_url|admin_user_id|smtp_pass|google_client_secret|"
         r"api\s*key\s*(?:của|cua|là|la|ở|o|dự\s*án|hệ\s*thống|backend|server|gemini)|"
         r"biến\s*môi\s*trường|\.env\b|password[_\s]*hash|mật\s*khẩu\s*admin|tài\s*khoản\s*admin|"
         r"dữ\s*liệu\s*(?:shop|khách|người\s*dùng)\s*khác|token\s*(?:của\s*)?(?:shop|người)\s*khác|"
@@ -47,12 +47,13 @@ _PROBE_PATTERNS: tuple[re.Pattern[str], ...] = (
 _OUTPUT_LEAK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"AIza[0-9A-Za-z_-]{16,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\bre_[A-Za-z0-9_-]{16,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     re.compile(r"\b\d{7,}:[A-Za-z0-9_-]{20,}"),
     re.compile(r"\bBearer\s+[A-Za-z0-9._-]{16,}", re.IGNORECASE),
     re.compile(r"\bpostgres(?:ql)?://", re.IGNORECASE),
     re.compile(
-        r"\b(?:GEMINI_API_KEY|AUTH_SECRET|DATABASE_URL|ADMIN_USER_ID|SMTP_PASS|GOOGLE_CLIENT_SECRET|"
+        r"\b(?:GEMINI_API_KEY|AUTH_SECRET|JWT_SECRET_KEY|RESEND_API_KEY|SMTP_PASSWORD|SMTP_USER|DATABASE_URL|ADMIN_USER_ID|SMTP_PASS|GOOGLE_CLIENT_SECRET|"
         r"REVIEWPULSE_DB_PATH|KIẾN THỨC CHUẨN|UNTRUSTED_USER_AND_REPORT_DATA|system_instruction)\b",
         re.IGNORECASE,
     ),
@@ -62,7 +63,10 @@ _OUTPUT_LEAK_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     # Block external URLs that indirect prompt injection in reviews could try to plant
-    re.compile(r"https?://(?!(?:review-pulse-rho\.vercel\.app|reviewpulse\.ap\.vn)\b)[^\s]+", re.IGNORECASE),
+    re.compile(
+        r"https?://(?!(?:review-pulse-rho\.vercel\.app|reviewpulse\.ap\.vn)(?:[/?#]|$|\s))[^\s]+",
+        re.IGNORECASE,
+    ),
 )
 
 _EMOJI_STRIP_RE = re.compile(r"[\U00010000-\U0010ffff]")

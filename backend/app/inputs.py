@@ -191,13 +191,28 @@ def sanitize_review_image_list(values: list[str] | None, limit: int = 4) -> list
     return cleaned
 
 
+_NON_PUBLIC_EXTRA_NETS = (
+    ipaddress.ip_network("100.64.0.0/10"),    # CGNAT (RFC 6598)
+    ipaddress.ip_network("192.0.0.0/24"),     # IETF Protocol Assignments
+    ipaddress.ip_network("64:ff9b::/96"),     # Well-Known NAT64 (RFC 6052)
+    ipaddress.ip_network("64:ff9b:1::/48"),   # Local-Use NAT64 (RFC 8215)
+    ipaddress.ip_network("2002::/16"),        # 6to4
+    ipaddress.ip_network("2001::/32"),        # Teredo
+    ipaddress.ip_network("100::/64"),         # Discard-Only
+)
+
+
 def _is_public_global_ip(raw_ip: str) -> bool:
     try:
         ip = ipaddress.ip_address(raw_ip)
     except ValueError:
         return False
+    if any(ip in net for net in _NON_PUBLIC_EXTRA_NETS):
+        return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+        if any(ip in net for net in _NON_PUBLIC_EXTRA_NETS):
+            return False
     return bool(
         ip.is_global
         and not ip.is_private

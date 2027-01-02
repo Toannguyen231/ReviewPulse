@@ -55,6 +55,7 @@ from .auth import (
     TokenResponse,
     _validate_password_policy,
     hash_password_checked,
+    identity_hashes_for_user,
     issue_rotated_token_for_user,
     parse_device_label,
     router as auth_router,
@@ -704,6 +705,7 @@ async def vision_analyze(
             )
 
         for upload in valid_uploads:
+            safe_name = sanitize_upload_filename(upload.filename, len(images) + 1)
             mime = (upload.content_type or "").lower().strip()
             ext = Path(upload.filename or "").suffix.lower()
             if mime not in ALLOWED_IMAGE_MIMES:
@@ -716,23 +718,23 @@ async def vision_analyze(
                 else:
                     raise HTTPException(
                         status_code=400,
-                        detail=f"File '{upload.filename}' không đúng định dạng ảnh hỗ trợ (.png, .jpg, .webp).",
+                        detail=f"File '{safe_name}' không đúng định dạng ảnh hỗ trợ (.png, .jpg, .webp).",
                     )
             data = await upload.read(MAX_VISION_FILE_BYTES + 1)
             if not data:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"File ảnh '{upload.filename}' đang bị rỗng.",
+                    detail=f"File ảnh '{safe_name}' đang bị rỗng.",
                 )
             if len(data) > MAX_VISION_FILE_BYTES:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"File ảnh '{upload.filename}' vượt quá dung lượng tối đa 5 MB.",
+                    detail=f"File ảnh '{safe_name}' vượt quá dung lượng tối đa 5 MB.",
                 )
             images.append(
                 {
                     "name": f"anh_{len(images) + 1}.jpg",
-                    "display_name": sanitize_upload_filename(upload.filename, len(images) + 1),
+                    "display_name": safe_name,
                     "mime_type": "image/jpeg",
                     "bytes": await asyncio.to_thread(clean_image, data),
                 }
@@ -1505,7 +1507,8 @@ def clear_my_reports(shop: CurrentShop) -> dict[str, int]:
 def delete_my_account(inp: DeleteAccountInput, shop: CurrentShop) -> dict[str, bool]:
     now = int(time.time())
     window_end = now - now % 300 + 300
-    if not reserve_usage("acct_del", shop.id, now, window_end, 5):
+    email_hash = identity_hashes_for_user(shop.email)[0]
+    if not reserve_usage("acct_del", email_hash, now, window_end, 5):
         raise HTTPException(
             429,
             "Quá nhiều yêu cầu xóa tài khoản. Vui lòng thử lại sau ít phút.",
@@ -1522,7 +1525,8 @@ def delete_my_account(inp: DeleteAccountInput, shop: CurrentShop) -> dict[str, b
         provided_pw = inp.current_password.get_secret_value() if inp.current_password else ""
         if not provided_pw or not verify_password_constant_time(stored_hash, provided_pw):
             raise HTTPException(401, "Mật khẩu hiện tại không đúng.")
-    if not delete_own_account(shop.id):
+    id_hashes = identity_hashes_for_user(shop.email, record.get("google_sub"))
+    if not delete_own_account(shop.id, identity_hashes=id_hashes):
         raise HTTPException(404, "Không tìm thấy tài khoản cần xóa.")
     return {"deleted": True}
 
@@ -1545,17 +1549,23 @@ def billing_overview(shop: CurrentShop) -> BillingOverviewResponse:
 def create_order(inp: CreateBillingOrderInput, shop: CurrentShop) -> BillingOrderItem:
     if not is_ai_configured() or project_limit() == 0:
         raise BillingConflict("Chưa thể nhận đơn mới khi Gemini đang tạm dừng.")
-    return create_billing_order(shop.id, inp)
+    record = get_user_auth_record(shop.id)
+    id_hashes = identity_hashes_for_user(shop.email, record.get("google_sub") if record else None)
+    return create_billing_order(shop.id, inp, identity_hashes=id_hashes)
 
 
 @app.post("/api/billing/preview-code", response_model=PromoPreviewResponse)
 def post_preview_promo_code(inp: RedeemCodeInput, shop: CurrentShop) -> PromoPreviewResponse:
-    return preview_promo_code(shop.id, inp.code)
+    record = get_user_auth_record(shop.id)
+    id_hashes = identity_hashes_for_user(shop.email, record.get("google_sub") if record else None)
+    return preview_promo_code(shop.id, inp.code, identity_hashes=id_hashes)
 
 
 @app.post("/api/billing/redeem-code", response_model=RedeemCodeResponse)
 def post_redeem_gift_code(inp: RedeemCodeInput, shop: CurrentShop) -> RedeemCodeResponse:
-    return redeem_gift_code(shop.id, inp.code)
+    record = get_user_auth_record(shop.id)
+    id_hashes = identity_hashes_for_user(shop.email, record.get("google_sub") if record else None)
+    return redeem_gift_code(shop.id, inp.code, identity_hashes=id_hashes)
 
 
 @app.get("/api/admin/overview", response_model=AdminOverviewResponse)

@@ -46,6 +46,7 @@ PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 EXTENSION_ROUTES = {
     ("GET", "/api/auth/me"), ("POST", "/api/auth/logout"),
     ("GET", "/api/quota"), ("POST", "/api/analyze/extension"),
+    ("POST", "/api/alerts/monitor-check"), ("DELETE", "/api/alerts/watchlist"),
 }
 _email_adapter = TypeAdapter(EmailStr)
 
@@ -62,6 +63,14 @@ def signing_key() -> str:
 def _hash_verification_code(scope: str, raw_code: str) -> str:
     payload = f"{scope}:{raw_code.strip()}".encode("utf-8")
     return hmac.digest(signing_key().encode("utf-8"), payload, "sha256").hex()
+
+
+def identity_hashes_for_user(email: str, google_sub: str | None = None) -> list[str]:
+    """Opaque HMAC digests for anti-abuse continuity across self-delete/re-signup without keeping PII."""
+    hashes = [_hash_verification_code("id_email", email.strip().casefold())]
+    if google_sub and str(google_sub).strip():
+        hashes.append(_hash_verification_code("id_gsub", str(google_sub).strip()))
+    return hashes
 
 
 _WEAK_PASSWORD_FRAGMENTS = (
@@ -534,6 +543,7 @@ def register(data: RegisterCredentials, request: Request) -> TokenResponse:
         primary_platform=data.primary_platform,
         industry=data.industry,
         contact_phone=data.contact_phone,
+        identity_hashes=identity_hashes_for_user(email),
     )
     if not created:
         raise HTTPException(409, "Email đã được đăng ký. Vui lòng đăng nhập.")
@@ -612,7 +622,12 @@ def google_login(data: GoogleLoginInput, request: Request) -> TokenResponse:
         )
 
     allowed = _signup_permitted(email)
-    user = storage.find_or_create_oauth_user(email, subject, allow_signup=allowed)
+    user = storage.find_or_create_oauth_user(
+        email,
+        subject,
+        allow_signup=allowed,
+        identity_hashes=identity_hashes_for_user(email, subject),
+    )
     if not user:
         if not storage.is_registration_open():
             raise HTTPException(403, "Hệ thống đang tạm khóa đăng ký tài khoản mới.")

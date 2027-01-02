@@ -1303,7 +1303,7 @@ export async function clearAllAccountReports(): Promise<{ deleted_reports: numbe
 
 export function buildPublicShareUrl(sharePath: string): string {
   const clean = sharePath.startsWith('/') ? sharePath : `/${sharePath}`;
-  if (typeof window === 'undefined') return `https://review-pulse-rho.vercel.app${clean}`;
+  if (typeof window === 'undefined') return `https://reviewpulse.ap.vn${clean}`;
   return `${window.location.origin}${clean}`;
 }
 

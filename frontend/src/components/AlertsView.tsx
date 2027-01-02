@@ -57,6 +57,17 @@ const MONITOR_STATUS_META: Record<string, { label: string; style: string }> = {
   alert_failed: { label: 'Gửi tin lỗi', style: 'bg-red-50 text-red-700 border-red-200' },
 };
 
+function safeProductHref(raw?: string): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
 export function AlertsView({ activeSessionId, onOpenExtension }: AlertsViewProps) {
   const { confirm, toast } = useUiFeedback();
   const [config, setConfig] = useState<AlertConfigResponse | null>(null);
@@ -641,17 +652,18 @@ export function AlertsView({ activeSessionId, onOpenExtension }: AlertsViewProps
                     label: item.last_status || 'Đang theo dõi',
                     style: 'bg-slate-100 text-slate-700 border-slate-200',
                   };
+                  const safeUrl = safeProductHref(item.source_url);
                   return (
                     <tr key={item.product_key} className="hover:bg-slate-50">
                       <td className="max-w-[220px] px-3 py-2.5">
                         <div className="truncate font-semibold text-slate-900" title={item.product_title}>
                           {item.product_title}
                         </div>
-                        {item.source_url && (
+                        {safeUrl && (
                           <a
-                            href={item.source_url}
+                            href={safeUrl}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[var(--color-primary)] hover:underline"
                           >
                             <span>Mở trang sản phẩm</span>

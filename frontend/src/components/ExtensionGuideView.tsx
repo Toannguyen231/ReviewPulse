@@ -146,7 +146,7 @@ export function ExtensionGuideView() {
                 <strong>Cách nhanh nhất:</strong>{' '}
                 {EDGE_STORE_URL
                   ? 'Bấm nút "Cài từ Edge Add-ons" ở góc trên → bấm "Nhận (Get)" là xong.'
-                  : 'Cài trực tiếp từ cửa hàng Microsoft Edge Add-ons (đang cập nhật link), hoặc tải file .zip ở góc trên.'}
+                  : 'Tải file .zip ở góc trên rồi nạp vào edge://extensions theo 2 bước bên dưới (mất chưa tới 60 giây).'}
               </li>
               <li>
                 <strong>Nếu cài bằng file .zip:</strong> Giải nén → mở{' '}

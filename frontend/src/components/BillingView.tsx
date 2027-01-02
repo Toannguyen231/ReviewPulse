@@ -219,7 +219,7 @@ function TransferInstructions({ order }: { order: BillingOrderItem }) {
               ? 'Đối chiếu tên chủ tài khoản, số tiền & mã đơn đã tự điền sẵn'
               : 'Sao chép chính xác Số tài khoản, Số tiền & Mã đơn',
           },
-          { step: '03', text: 'Xác nhận chuyển khoản — Quản trị viên đối soát & mở khóa gói' },
+          { step: '03', text: 'Xác nhận chuyển khoản — Đối soát & mở khóa trong 5–15 phút (8:00–23:00 mỗi ngày)' },
         ].map((s) => (
           <div key={s.step} className="flex items-center gap-2 text-slate-700">
             <span className="font-mono-num inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-blue-100 text-[11px] font-bold text-[var(--color-primary)]">

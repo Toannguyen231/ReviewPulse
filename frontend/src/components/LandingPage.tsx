@@ -62,7 +62,7 @@ const NAV_LINKS = [
 
 const HERO_BADGES = [
   { icon: GitCompareArrows, label: 'Soi gộp 3–5 đối thủ tìm hàng Win' },
-  { icon: Clapperboard, label: 'Hook TikTok 3 giây & Ảnh bìa Shopee' },
+  { icon: Clapperboard, label: 'Kịch bản TikTok 35s & Live Battlecard' },
   { icon: Filter, label: 'Lọc sạch review nhận xu & giảm hoàn hàng' },
 ];
 
@@ -89,9 +89,9 @@ const PERSONA_CARDS: {
   {
     icon: Clapperboard,
     audience: 'KOC / Affiliate & Team Content',
-    headline: 'Lấy ngay 3 góc ảnh bìa Shopee & 3 hook TikTok 3 giây',
+    headline: 'Soi sản phẩm tránh phốt + lấy kịch bản 35s & lời đáp Livestream',
     detail:
-      'Biến đúng lời khách phàn nàn ở shop đối thủ thành ảnh bìa chứng minh trực quan, kịch bản video 3 giây đầu và link báo cáo chia sẻ công khai.',
+      'Biến đúng câu chữ khách phàn nàn ở đối thủ thành 4 brief ảnh bìa, kịch bản video TikTok 35s tránh từ cấm Ads, bảng xử lý từ chối trên sóng Live và link báo cáo PDF/share gửi Brand.',
   },
 ];
 
@@ -127,11 +127,11 @@ const SHOWCASE_TABS: {
     icon: GitCompareArrows,
     title: 'Tìm hàng Win & lấy kịch bản bán từ nỗi đau đối thủ.',
     description:
-      'Gộp 3–5 đối thủ bán chạy cùng ngách để lộ rõ tử huyệt cả thị trường đang vướng — xuất ngay checklist nhập hàng, 3 góc ảnh bìa Shopee, 3 hook TikTok 3 giây và link chia sẻ công khai.',
+      'Gộp 3–5 đối thủ bán chạy cùng ngách để lộ rõ tử huyệt cả thị trường — xuất ngay ngân hàng câu chữ khách hàng (VOC), 4 brief ảnh bìa Shopee, kịch bản video TikTok 35s, bảng xử lý từ chối Live, PDF Pitch Deck A4 và link chia sẻ công khai.',
     bullets: [
-      'Bảng nhiệt tử huyệt so sánh tỷ lệ lỗi trên 3–5 đối thủ hoặc đối đầu A vs B',
-      '3 góc ảnh bìa Shopee & 3 hook mở đầu video TikTok 3 giây đánh thẳng nỗi đau',
-      'Checklist nhập hàng QC gửi xưởng & xuất link /share công khai chỉ đọc',
+      'Bảng nhiệt tử huyệt 3–5 đối thủ + phân rã nguyên nhân gốc & câu chữ thật (VOC)',
+      '4 brief ảnh bìa Shopee, 3–4 kịch bản video 35s (kèm cảnh báo từ cấm Ads) & Live Battlecard',
+      'Lộ trình 30 ngày, xuất PDF Pitch Deck A4 gửi Brand & link /share công khai chỉ đọc',
     ],
   },
   {
