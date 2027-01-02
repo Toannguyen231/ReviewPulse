@@ -886,7 +886,7 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
                       Tìm hàng Win từ nỗi đau đối thủ &amp; chẩn đoán lỗi giảm hoàn hàng
                     </h2>
                     <p className="mt-1.5 text-sm leading-relaxed text-slate-500">
-                      ReviewPulse tự lọc review nhận xu, soi gộp 3–5 đối thủ lấy 3 góc ảnh bìa Shopee &amp; 3 hook video TikTok 3 giây, đồng thời chỉ rõ lỗi cần sửa trên sản phẩm của shop bạn.
+                      ReviewPulse tự lọc review nhận xu, soi gộp 3–5 đối thủ lấy 4 brief ảnh bìa Shopee, kịch bản video 35s TikTok &amp; thẻ xử lý từ chối Livestream, đồng thời chỉ rõ lỗi cần sửa trên sản phẩm của shop bạn.
                     </p>
                   </div>
 

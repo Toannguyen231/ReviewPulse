@@ -210,6 +210,24 @@
   display: none;
 }
 
+.rp-tab-panel-hidden {
+  display: none;
+}
+
+.rp-glass-bar {
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+details.rp-disclosure > summary {
+  list-style: none;
+}
+
+details.rp-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
 @media print {
   @page {
     size: A4 portrait;
@@ -232,6 +250,10 @@
   }
 
   .rp-print-only {
+    display: block !important;
+  }
+
+  .rp-tab-panel-hidden {
     display: block !important;
   }
 

@@ -3,6 +3,7 @@ import {
   Calculator,
   Camera,
   CheckCircle2,
+  ChevronDown,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -330,90 +331,33 @@ export function ProductIntelligenceStrip({
           </div>
         </div>
 
-        {/* Interactive Monthly Return Loss Estimator */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs lg:col-span-7">
+        {/* Interactive Monthly Return Loss Estimator (compact headline + native disclosure accordion) */}
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xs sm:p-5 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Calculator className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
               <h3 className="text-sm font-bold text-slate-900">
-                Ước tính tiền hoàn hàng rò rỉ mỗi tháng
+                Ước tính tiền hoàn hàng rò rỉ / tháng
               </h3>
             </div>
-            <span className="text-[11px] text-slate-500">
-              Nhập số liệu shop bạn để tính ra tiền thật
+            <span className="font-mono-num rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+              {monthlyOrders.toLocaleString('vi-VN')} đơn · {avgReturnFee.toLocaleString('vi-VN')}đ · {returnRatePct}%
             </span>
           </div>
 
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 sm:grid-cols-2">
             <div>
-              <label
-                htmlFor="loss-monthly-orders"
-                className="mb-1 block text-[11px] font-semibold text-slate-600"
-              >
-                Số đơn / tháng
-              </label>
-              <input
-                id="loss-monthly-orders"
-                type="number"
-                min={0}
-                max={1000000}
-                step={50}
-                value={monthlyOrders}
-                onChange={(e) => setMonthlyOrders(Math.max(0, Number(e.target.value) || 0))}
-                className="font-mono-num w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="loss-avg-fee"
-                className="mb-1 block text-[11px] font-semibold text-slate-600"
-              >
-                Phí hoàn TB / đơn (đ)
-              </label>
-              <input
-                id="loss-avg-fee"
-                type="number"
-                min={0}
-                max={5000000}
-                step={5000}
-                value={avgReturnFee}
-                onChange={(e) => setAvgReturnFee(Math.max(0, Number(e.target.value) || 0))}
-                className="font-mono-num w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="loss-return-rate"
-                className="mb-1 block text-[11px] font-semibold text-slate-600"
-              >
-                Tỷ lệ hoàn dự kiến (%)
-              </label>
-              <input
-                id="loss-return-rate"
-                type="number"
-                min={0}
-                max={100}
-                step={0.5}
-                value={returnRatePct}
-                onChange={(e) => setReturnRatePct(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
-                className="font-mono-num w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
-              />
-            </div>
-          </div>
-
-          <div className="mt-3 grid grid-cols-1 gap-2.5 rounded-lg border border-red-100 bg-red-50/40 p-3 sm:grid-cols-2">
-            <div>
-              <p className="text-[11px] font-semibold text-red-900">Thất thoát ước tính / tháng</p>
-              <p className="font-mono-num mt-0.5 text-xl font-extrabold text-red-700">
+              <p className="text-[11px] font-semibold text-slate-600">Thất thoát ước tính / tháng</p>
+              <p className="font-mono-num mt-0.5 text-xl font-extrabold text-red-600">
                 {lossEstimate.monthlyLossVnd.toLocaleString('vi-VN')} đ
               </p>
-              <p className="font-mono-num text-[11px] text-slate-600">
+              <p className="font-mono-num text-[11px] text-slate-500">
                 ~{lossEstimate.estimatedReturns.toLocaleString('vi-VN')} đơn hoàn ×{' '}
                 {lossEstimate.avgFeeVnd.toLocaleString('vi-VN')}đ
               </p>
             </div>
-            <div className="border-t border-red-100 pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
-              <p className="text-[11px] font-semibold text-emerald-900">
+            <div className="border-t border-slate-200/80 pt-2.5 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3.5">
+              <p className="text-[11px] font-semibold text-emerald-800">
                 Tiết kiệm nếu giảm 50% lỗi hoàn
               </p>
               <p className="font-mono-num mt-0.5 text-xl font-extrabold text-emerald-700">
@@ -421,10 +365,76 @@ export function ProductIntelligenceStrip({
                 <span className="text-xs font-medium text-emerald-800">/tháng</span>
               </p>
               <p className="text-[11px] text-slate-600">
-                Tập trung xử lý trước: <strong>{result.kpis.top_pain_point}</strong>
+                Ưu tiên xử lý: <strong>{result.kpis.top_pain_point}</strong>
               </p>
             </div>
           </div>
+
+          <details className="rp-disclosure group mt-3">
+            <summary className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50">
+              <span>Tùy chỉnh số đơn &amp; phí hoàn</span>
+              <ChevronDown
+                className="h-3.5 w-3.5 text-slate-500 transition-transform duration-150 group-open:rotate-180"
+                aria-hidden="true"
+              />
+            </summary>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor="loss-monthly-orders"
+                  className="mb-1 block text-[11px] font-semibold text-slate-600"
+                >
+                  Số đơn / tháng
+                </label>
+                <input
+                  id="loss-monthly-orders"
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  step={50}
+                  value={monthlyOrders}
+                  onChange={(e) => setMonthlyOrders(Math.max(0, Number(e.target.value) || 0))}
+                  className="font-mono-num w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="loss-avg-fee"
+                  className="mb-1 block text-[11px] font-semibold text-slate-600"
+                >
+                  Phí hoàn TB / đơn (đ)
+                </label>
+                <input
+                  id="loss-avg-fee"
+                  type="number"
+                  min={0}
+                  max={5000000}
+                  step={5000}
+                  value={avgReturnFee}
+                  onChange={(e) => setAvgReturnFee(Math.max(0, Number(e.target.value) || 0))}
+                  className="font-mono-num w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="loss-return-rate"
+                  className="mb-1 block text-[11px] font-semibold text-slate-600"
+                >
+                  Tỷ lệ hoàn dự kiến (%)
+                </label>
+                <input
+                  id="loss-return-rate"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  value={returnRatePct}
+                  onChange={(e) => setReturnRatePct(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                  className="font-mono-num w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
+                />
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
