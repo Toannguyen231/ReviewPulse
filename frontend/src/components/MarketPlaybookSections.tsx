@@ -225,8 +225,7 @@ export function MarketPlaybookSections({
                   }`}
                 >
                   <TabIcon tabKey={tab.key} />
-                  <span className="hidden sm:inline">{tab.label}</span>
-                  <span className="sm:hidden">{tab.shortLabel}</span>
+                  <span>{tab.shortLabel}</span>
                   {tab.count !== null && (
                     <span
                       className={`font-mono-num rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
