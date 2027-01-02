@@ -157,7 +157,7 @@ export function SupportChatWidget({
   };
 
   return (
-    <div className="fixed right-4 bottom-4 z-40 flex flex-col items-end sm:right-6 sm:bottom-6">
+    <div className="rp-no-print fixed right-4 bottom-4 z-40 flex flex-col items-end sm:right-5 sm:bottom-5">
       {open && (
         <section
           aria-label="Trợ lý hỗ trợ khách hàng ReviewPulse VN"
@@ -362,24 +362,19 @@ export function SupportChatWidget({
         </section>
       )}
 
-      {/* Floating Toggle Pill */}
+      {/* Compact Floating Toggle Button (never occludes right-aligned metrics or save buttons) */}
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
+        title={open ? 'Thu gọn trợ lý hỗ trợ' : 'Trợ lý hỗ trợ ReviewPulse'}
         aria-label={open ? 'Thu gọn trợ lý hỗ trợ' : 'Mở trợ lý hỗ trợ khách hàng'}
-        className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[var(--color-primary)] px-4 py-2.5 text-xs font-bold text-white shadow-lg transition-all hover:bg-blue-900 hover:shadow-xl sm:text-sm"
+        className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-[var(--color-primary)] text-white shadow-lg ring-2 ring-white/90 transition-all hover:bg-blue-900 hover:shadow-xl"
       >
         {open ? (
-          <>
-            <X className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Thu gọn</span>
-          </>
+          <X className="h-5 w-5 shrink-0" aria-hidden="true" />
         ) : (
-          <>
-            <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Trợ lý hỗ trợ</span>
-          </>
+          <MessageSquare className="h-5 w-5 shrink-0" aria-hidden="true" />
         )}
       </button>
     </div>

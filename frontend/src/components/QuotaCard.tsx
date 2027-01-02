@@ -14,7 +14,7 @@ function QuotaRow({ name, value, hasBackup }: { name: string; value: Allowance; 
             exhausted ? (hasBackup ? 'text-[var(--color-primary)]' : 'text-amber-800') : 'text-slate-900'
           }`}
         >
-          {value.remaining}/{value.limit}
+          Còn {value.remaining}/{value.limit}
         </span>
       </div>
       <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-200" aria-hidden="true">

@@ -135,7 +135,7 @@ KIẾN THỨC CHUẨN VỀ REVIEWPULSE VN (chỉ trả lời đúng sự thật 
      (c) "Soi ảnh 1-2 sao": Vision AI đọc ảnh review, gợi ý khâu cần rà soát (QC / Đóng gói / Vận chuyển / Ảnh spam), tạo mẫu trả lời công khai & tin nhắn báo Zalo.
      (d) "Sửa mô tả & CSKH": Viết lại mô tả chuẩn SEO, mẫu trả lời 1-2 sao, Checklist QC kho trước khi đóng gói và mẫu tin nhắn xác nhận size/màu trước khi ship.
    - "Đối thủ & Tiến độ" gồm 2 tab con:
-     (a) "Soi đối thủ & Ngành": Gộp 2-5 sản phẩm đối thủ tìm tử huyệt chung + 3 góc ảnh bìa Shopee + 3 hook video TikTok 3 giây, hoặc so sánh trực tiếp A vs B.
+     (a) "Soi đối thủ & Ngành": Gộp 2-5 sản phẩm đối thủ tìm tử huyệt chung + 4 brief ảnh bìa Shopee, kịch bản video 35s TikTok & bảng xử lý từ chối Livestream, hoặc so sánh trực tiếp A vs B.
      (b) "Theo dõi Trước - Sau": Đối chiếu các lần quét của cùng 1 sản phẩm để xem tỷ lệ lỗi đã giảm bao nhiêu.
    - "Sản phẩm đã quét": Gắn nhãn SKU (Shop mình / Đối thủ / Nghiên cứu nhập hàng), lọc mức rủi ro Đỏ/Vàng/Xanh, xếp SKU nguy hiểm lên đầu.
 3. Tiện ích Chrome / Edge v2.4 & Theo dõi định kỳ báo Telegram:
@@ -217,7 +217,10 @@ def _fallback_support_reply(
 ) -> tuple[str, list[AssistantActionItem], list[str]]:
     text = req.message.lower()
 
-    if any(k in text for k in ("tiện ích", "extension", "chrome", "edge", "cài", "zip", "mã kết nối", "quét shopee", "quét tiktok")):
+    if (
+        any(k in text for k in ("tiện ích", "extension", "chrome", "edge", "cài", "zip", "mã kết nối", "quét shopee", "quét tiktok", "gom đánh giá"))
+        or (any(k in text for k in ("quét", "gom", "cào")) and any(p in text for p in ("shopee", "tiktok", "lazada", "tiki", "đánh giá", "review")))
+    ):
         reply = (
             "Để cài Tiện ích quét 1-click (v2.4) cho Chrome / Edge:\n"
             "1. Vào mục Tiện ích quét 1-click và bấm tải file reviewpulse-extension.zip rồi giải nén thành thư mục.\n"
@@ -244,7 +247,8 @@ def _fallback_support_reply(
             ["Từ khóa cháy nhà gồm những từ nào?", "Cách cài tiện ích Chrome v2.4"],
         )
 
-    if any(k in text for k in ("giá", "99", "199", "499", "pro", "business", "gói", "lẻ", "credit", "vietqr", "nâng cấp", "thanh toán", "miễn phí", "giftcode")):
+    pricing_text = text.replace("đánh giá", " ")
+    if any(k in pricing_text for k in ("giá", "99", "199", "499", "pro", "business", "gói", "lẻ", "credit", "vietqr", "nâng cấp", "thanh toán", "miễn phí", "giftcode", "voucher", "bao nhiêu tiền", "chi phí")):
         reply = (
             f"Gói hiện tại của shop: {plan.upper()}.\n"
             "- Miễn phí (0đ): 3 lượt phân tích / 7 ngày, 2 lượt công cụ / 7 ngày, tối đa 50 review/báo cáo (cấp mới 00:00 Thứ 2).\n"
@@ -276,7 +280,7 @@ def _fallback_support_reply(
     ):
         reply = (
             "Mục Đối thủ & Tiến độ có 2 tab con ngay phía trên:\n"
-            "- Soi đối thủ & Ngành: Chọn 2-5 báo cáo đã quét cùng ngách để xem lỗi chung cả thị trường, nhận sẵn 3 góc ảnh bìa Shopee và 3 hook mở đầu video TikTok 3 giây (hoặc so sánh đối đầu A vs B).\n"
+            "- Soi đối thủ & Ngành: Chọn 2-5 báo cáo đã quét cùng ngách để xem lỗi chung cả thị trường, nhận sẵn 4 brief ảnh bìa Shopee, kịch bản video 35s TikTok & bảng xử lý từ chối Livestream (hoặc so sánh đối đầu A vs B).\n"
             "- Theo dõi Trước - Sau: Tự gom các lần quét của cùng 1 sản phẩm theo thời gian để đo tỷ lệ lỗi đã giảm bao nhiêu sau khi bạn sửa xưởng/mô tả."
         )
         return (

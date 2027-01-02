@@ -295,6 +295,10 @@ function buildFormData(payload: AnalyzePayload): FormData {
   } else {
     form.append('raw_text', payload.rawText);
   }
+  const cleanTitle = payload.productTitle?.trim();
+  if (cleanTitle) {
+    form.append('product_title', cleanTitle);
+  }
   return form;
 }
 

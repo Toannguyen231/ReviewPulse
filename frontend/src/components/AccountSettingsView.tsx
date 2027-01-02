@@ -730,7 +730,9 @@ export function AccountSettingsView({
           <section className="space-y-4 lg:col-span-5">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-base font-bold text-slate-900">Gói & Hạn mức hôm nay</h3>
+                <h3 className="text-base font-bold text-slate-900">
+                  {profile.plan === 'free' ? 'Gói & Hạn mức 7 ngày' : 'Gói & Hạn mức hôm nay'}
+                </h3>
                 <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-[var(--color-primary)]">
                   {isAdmin ? 'OWNER' : profile.plan.toUpperCase()}
                 </span>
@@ -739,7 +741,7 @@ export function AccountSettingsView({
                 {isAdmin
                   ? 'Tài khoản chủ hệ thống có quyền vận hành cao nhất.'
                   : profile.plan === 'free'
-                    ? 'Miễn phí 2 lượt/ngày — mua thêm Gói Lẻ 99k/30 lượt hoặc nâng Pro bất cứ lúc nào.'
+                    ? 'Miễn phí 3 lượt phân tích & 2 lượt công cụ / 7 ngày — mua thêm Gói Lẻ 99k/30 lượt hoặc nâng Pro bất cứ lúc nào.'
                     : `Hiệu lực đến: ${localTime(profile.plan_expires_at)}`}
               </p>
 
@@ -762,31 +764,45 @@ export function AccountSettingsView({
 
               <div className="mt-4 space-y-3">
                 <div>
-                  <div className="flex justify-between text-xs">
+                  <div className="flex justify-between gap-2 text-xs">
                     <span className="font-medium text-slate-700">Lượt phân tích đánh giá</span>
                     <span className="font-mono-num font-semibold text-slate-900">
-                      {quota ? `${quota.analysis.used} / ${quota.analysis.limit}` : '—'}
+                      {quota ? `Còn ${quota.analysis.remaining}/${quota.analysis.limit}` : '—'}
+                      {quota && (
+                        <span className="ml-1.5 font-sans text-[11px] font-normal text-slate-500">
+                          (đã dùng {quota.analysis.used})
+                        </span>
+                      )}
                     </span>
                   </div>
                   <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100">
                     <div
                       className="h-full rounded-full bg-[var(--color-primary)] transition-all"
-                      style={{ width: `${analysisPct}%` }}
+                      style={{
+                        width: `${quota && quota.analysis.limit > 0 ? Math.min(100, Math.round((quota.analysis.remaining / quota.analysis.limit) * 100)) : analysisPct}%`,
+                      }}
                     />
                   </div>
                 </div>
 
                 <div>
-                  <div className="flex justify-between text-xs">
-                    <span className="font-medium text-slate-700">Soi ảnh lỗi & Viết lại mô tả</span>
+                  <div className="flex justify-between gap-2 text-xs">
+                    <span className="font-medium text-slate-700">Soi đối thủ, ảnh &amp; SEO</span>
                     <span className="font-mono-num font-semibold text-slate-900">
-                      {quota ? `${quota.tools.used} / ${quota.tools.limit}` : '—'}
+                      {quota ? `Còn ${quota.tools.remaining}/${quota.tools.limit}` : '—'}
+                      {quota && (
+                        <span className="ml-1.5 font-sans text-[11px] font-normal text-slate-500">
+                          (đã dùng {quota.tools.used})
+                        </span>
+                      )}
                     </span>
                   </div>
                   <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100">
                     <div
                       className="h-full rounded-full bg-[var(--color-accent)] transition-all"
-                      style={{ width: `${toolsPct}%` }}
+                      style={{
+                        width: `${quota && quota.tools.limit > 0 ? Math.min(100, Math.round((quota.tools.remaining / quota.tools.limit) * 100)) : toolsPct}%`,
+                      }}
                     />
                   </div>
                 </div>

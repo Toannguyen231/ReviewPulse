@@ -508,8 +508,8 @@ export interface StreamProgressState {
 }
 
 export type AnalyzePayload =
-  | { kind: 'file'; file: File }
-  | { kind: 'text'; rawText: string };
+  | { kind: 'file'; file: File; productTitle?: string }
+  | { kind: 'text'; rawText: string; productTitle?: string };
 
 export type PlanId = 'free' | 'pro' | 'business';
 export type OrderTarget = 'pro' | 'business' | 'credit_pack';

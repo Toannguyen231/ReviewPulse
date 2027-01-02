@@ -1020,6 +1020,10 @@ export function BillingView() {
                       </span>
                       {packAllowed && !creating && <ArrowRight className="size-4" aria-hidden="true" />}
                     </button>
+                    <p className="mt-2.5 flex items-center justify-center gap-1.5 text-center text-[11px] font-medium text-slate-600">
+                      <ShieldCheck className="size-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+                      <span>Duyệt VietQR nhanh trong 5–15 phút (8:00–23:00 mỗi ngày)</span>
+                    </p>
                   </div>
                 </div>
               </section>

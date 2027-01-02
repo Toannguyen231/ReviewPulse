@@ -523,16 +523,51 @@ def _run_sync_pipeline(
         raise
 
 
+def _resolve_upload_title(
+    explicit_title: str | None,
+    *,
+    use_sample: bool,
+    filename: str | None,
+    raw_rows: list[dict[str, Any]],
+) -> str:
+    clean_explicit = (explicit_title or "").strip()
+    if clean_explicit:
+        return clean_explicit[:200]
+    if use_sample:
+        return "Dữ liệu đánh giá sản phẩm"
+    clean_file = (filename or "").strip()
+    if clean_file:
+        return clean_file[:200]
+    for row in raw_rows:
+        comment = str(row.get("comment") or "").strip()
+        if not comment:
+            continue
+        comment = re.sub(r"^\s*\[\s*[1-5]\s*sao\s*\]\s*", "", comment, flags=re.IGNORECASE)
+        comment = " ".join(comment.split())
+        if comment:
+            snippet = (comment[:52].rstrip() + "…") if len(comment) > 52 else comment
+            return f"Dán nhanh: {snippet}"
+    return "Dữ liệu dán trực tiếp"
+
+
 @app.post("/api/analyze/sync", response_model=AnalysisResult)
 async def analyze_sync(
     shop: LimitedShop,
     file: UploadFile | None = File(default=None),
     raw_text: str | None = Form(default=None),
     use_sample: bool = Form(default=False),
+    product_title: str | None = Form(default=None),
 ) -> AnalysisResult:
     file_bytes = await file.read() if file is not None else None
     raw_rows = await asyncio.to_thread(_load_input_rows, file, file_bytes, raw_text, use_sample)
-    title = "Bộ dữ liệu mẫu 80 review Shopee" if use_sample else (file.filename or "" if file else "")
+    title = _resolve_upload_title(
+        product_title,
+        use_sample=use_sample,
+        filename=file.filename if file is not None else None,
+        raw_rows=raw_rows,
+    )
+    if use_sample and not (product_title or "").strip():
+        title = "Bộ dữ liệu mẫu 80 review Shopee"
     return await asyncio.to_thread(_run_sync_pipeline, shop.id, raw_rows, product_title=title, plan=shop.plan)
 
 
@@ -1232,6 +1267,7 @@ async def analyze_stream(
     file: UploadFile | None = File(default=None),
     raw_text: str | None = Form(default=None),
     use_sample: bool = Form(default=False),
+    product_title: str | None = Form(default=None),
 ) -> StreamingResponse:
     file_bytes = await file.read() if file is not None else None
     raw_rows = await asyncio.to_thread(_load_input_rows, file, file_bytes, raw_text, use_sample)
@@ -1341,7 +1377,12 @@ async def analyze_stream(
             result = await asyncio.to_thread(
                 _save_session, shop.id,
                 AnalysisResult(
-                    product_title="Dữ liệu đánh giá sản phẩm" if use_sample else (file.filename or "" if file else ""),
+                    product_title=_resolve_upload_title(
+                        product_title,
+                        use_sample=use_sample,
+                        filename=file.filename if file is not None else None,
+                        raw_rows=raw_rows,
+                    ),
                     mode=mode,
                     mode_note=_build_mode_note(used_live_all, reservation.reason, source=reservation.source),
                     model_name=PUBLIC_AI_BRAND if used_live_all else PUBLIC_FALLBACK_BRAND,

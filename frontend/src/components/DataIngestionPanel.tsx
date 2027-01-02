@@ -95,6 +95,7 @@ export function DataIngestionPanel({
   const [activeTab, setActiveTab] = useState<'file' | 'text'>('text');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [rawText, setRawText] = useState('');
+  const [productTitle, setProductTitle] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -126,18 +127,19 @@ export function DataIngestionPanel({
   const handleSubmit = () => {
     setLocalError(null);
     onClearError();
+    const cleanTitle = productTitle.trim() || undefined;
     if (activeTab === 'file') {
       if (!selectedFile) {
         setLocalError('Vui lòng chọn file CSV hoặc Excel (.xlsx) chứa danh sách đánh giá cần phân tích.');
         return;
       }
-      onAnalyze({ kind: 'file', file: selectedFile });
+      onAnalyze({ kind: 'file', file: selectedFile, productTitle: cleanTitle });
     } else {
       if (!rawText.trim()) {
         setLocalError('Vui lòng dán ít nhất 1 dòng bình luận để phân tích.');
         return;
       }
-      onAnalyze({ kind: 'text', rawText });
+      onAnalyze({ kind: 'text', rawText, productTitle: cleanTitle });
     }
   };
 
@@ -204,6 +206,24 @@ export function DataIngestionPanel({
           <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
           <span>Tải file CSV / Excel</span>
         </button>
+      </div>
+
+      <div className="mb-4">
+        <label
+          htmlFor="ingest-product-title"
+          className="mb-1 block text-xs font-semibold text-slate-700"
+        >
+          Tên sản phẩm / Đối thủ <span className="font-normal text-slate-500">(tùy chọn — giúp dễ phân biệt khi soi gộp)</span>
+        </label>
+        <input
+          id="ingest-product-title"
+          type="text"
+          maxLength={120}
+          value={productTitle}
+          onChange={(e) => setProductTitle(e.target.value)}
+          placeholder="Ví dụ: Serum B5 Shop A, Áo thun 250GSM đối thủ 1..."
+          className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-sm text-[var(--color-body)] placeholder:text-slate-400 focus:border-[var(--color-primary)] focus:bg-white"
+        />
       </div>
 
       {activeTab === 'file' ? (

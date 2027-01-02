@@ -97,8 +97,8 @@ const PERSONA_CARDS: {
 
 const MARQUEE_ITEMS: { icon: LucideIcon; label: string }[] = [
   { icon: GitCompareArrows, label: 'Soi gộp 3–5 đối thủ' },
-  { icon: ImageIcon, label: '3 góc ảnh bìa Shopee' },
-  { icon: Clapperboard, label: '3 hook TikTok 3 giây' },
+  { icon: ImageIcon, label: '4 brief ảnh bìa Shopee' },
+  { icon: Clapperboard, label: 'Kịch bản TikTok 35s' },
   { icon: ShieldCheck, label: 'Lọc bình luận nhận xu' },
   { icon: Store, label: 'Shopee' },
   { icon: ShoppingBag, label: 'TikTok Shop' },
@@ -592,45 +592,25 @@ export function LandingPage({ onOpenAuth, onOpenPublicDemo }: LandingPageProps) 
 
       <main id="main">
         {/* HERO */}
-        <section className="pt-14 sm:pt-20">
+        <section className="pt-8 sm:pt-12">
           <div className="mx-auto w-full max-w-7xl px-5 sm:px-6 lg:px-8">
             <div className="mx-auto flex max-w-4xl flex-col items-center text-center">
               <PlatformPicker value={platform} onChange={setPlatform} />
 
-              <h1 className="font-lp-display mt-7 text-balance text-[2.25rem] leading-[1.12] font-semibold tracking-[-0.02em] text-lp-fg sm:text-6xl sm:leading-[1.08] lg:text-[4.35rem]">
+              <h1 className="font-lp-display mt-5 text-balance text-[2.15rem] leading-[1.12] font-semibold tracking-[-0.02em] text-lp-fg sm:text-5xl sm:leading-[1.08] lg:text-[3.6rem]">
                 <span className="block">Soi 3–5 đối thủ. Tìm hàng Win.</span>
                 <span className="block">Lấy ngay kịch bản bán.</span>
               </h1>
 
-              <div className="mt-8 flex -space-x-2" aria-hidden="true">
-                {HERO_BADGES.map((badge) => {
-                  const Icon = badge.icon;
-                  return (
-                    <span
-                      key={badge.label}
-                      className="flex h-9 w-9 items-center justify-center rounded-full border border-lp-border bg-lp-card text-lp-fg/75 ring-2 ring-lp-bg"
-                    >
-                      <Icon className="h-4 w-4" />
-                    </span>
-                  );
-                })}
-              </div>
-              <span className="sr-only">{HERO_BADGES.map((b) => b.label).join(', ')}</span>
-            </div>
-
-            <div className="mx-auto mt-10 max-w-5xl sm:mt-12">
-              <HeroAppFrame platform={platform} />
-            </div>
-
-            <div className="mx-auto mt-14 max-w-2xl text-center sm:mt-16">
-              <p className="text-pretty text-base leading-relaxed text-lp-muted-fg sm:text-lg">
-                Quét đánh giá Shopee &amp; TikTok Shop, tự lọc review nhận xu để tìm đúng tử huyệt thị trường — nhận ngay <strong className="font-semibold text-lp-fg">3 góc ảnh bìa Shopee</strong>, <strong className="font-semibold text-lp-fg">3 hook video TikTok 3 giây</strong> và kế hoạch chẩn đoán lỗi giảm hoàn hàng.
+              <p className="mt-5 max-w-2xl text-pretty text-sm leading-relaxed text-lp-muted-fg sm:text-base">
+                Quét đánh giá Shopee &amp; TikTok Shop, tự lọc review nhận xu để tìm đúng tử huyệt thị trường — nhận ngay <strong className="font-semibold text-lp-fg">4 brief ảnh bìa Shopee</strong>, <strong className="font-semibold text-lp-fg">kịch bản TikTok 35s</strong> và thẻ xử lý từ chối Livestream.
               </p>
-              <div className="mt-7 flex flex-col items-center justify-center gap-3 sm:flex-row">
+
+              <div className="mt-6 flex w-full flex-col items-center justify-center gap-2.5 sm:w-auto sm:flex-row">
                 <button
                   type="button"
                   onClick={() => onOpenAuth('register')}
-                  className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-md bg-lp-primary px-6 text-base font-medium text-lp-primary-fg transition-colors hover:bg-lp-primary-hover sm:w-auto"
+                  className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-md bg-lp-primary px-6 text-sm font-semibold text-lp-primary-fg transition-colors hover:bg-lp-primary-hover sm:w-auto sm:text-base"
                 >
                   <span>Bắt đầu miễn phí 0đ</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -639,19 +619,39 @@ export function LandingPage({ onOpenAuth, onOpenPublicDemo }: LandingPageProps) 
                   <button
                     type="button"
                     onClick={onOpenPublicDemo}
-                    className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-md border border-lp-border bg-lp-card px-5 text-sm font-semibold text-lp-fg transition-colors hover:border-lp-neutral-mark hover:bg-lp-muted sm:w-auto"
+                    className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-md border border-lp-border bg-lp-card px-5 text-sm font-semibold text-lp-fg transition-colors hover:border-lp-neutral-mark hover:bg-lp-muted sm:w-auto"
                   >
                     <ExternalLink className="h-4 w-4 text-lp-link" aria-hidden="true" />
-                    <span>Xem thử 1 báo cáo đối thủ thật (không cần đăng nhập)</span>
+                    <span>Xem thử 1 báo cáo đối thủ thật</span>
                   </button>
                 )}
               </div>
-              <p className="mt-5 text-sm text-lp-muted-fg">
+
+              <p className="mt-3.5 text-xs text-lp-muted-fg sm:text-sm">
                 Không cần thẻ tín dụng · <span className="font-lp-mono tabular-nums">3</span> lượt phân tích miễn phí / 7 ngày · Hoặc{' '}
                 <a href="#bang-gia" className="font-semibold text-lp-link underline-offset-4 hover:underline">
                   Gói Lẻ 99.000đ / 30 lượt (dùng 6 tháng)
                 </a>
               </p>
+
+              <div className="mt-5 flex -space-x-2" aria-hidden="true">
+                {HERO_BADGES.map((badge) => {
+                  const Icon = badge.icon;
+                  return (
+                    <span
+                      key={badge.label}
+                      className="flex h-8 w-8 items-center justify-center rounded-full border border-lp-border bg-lp-card text-lp-fg/75 ring-2 ring-lp-bg"
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                    </span>
+                  );
+                })}
+              </div>
+              <span className="sr-only">{HERO_BADGES.map((b) => b.label).join(', ')}</span>
+            </div>
+
+            <div className="mx-auto mt-8 max-w-5xl sm:mt-10">
+              <HeroAppFrame platform={platform} />
             </div>
 
             <div className="mx-auto mt-12 grid max-w-5xl gap-4 sm:grid-cols-3">

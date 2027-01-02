@@ -516,6 +516,7 @@ def aggregate_market_sessions(sessions: list[AnalysisResult]) -> dict[str, Any]:
             "competitor_count": n,
             "total_reviews": total_reviews,
             "total_valid_reviews": total_valid,
+            "total_spam_filtered": total_spam,
             "avg_negative_pct": avg_negative_pct,
             "competitors": [
                 {

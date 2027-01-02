@@ -414,7 +414,7 @@ export function AuthGate({ children }: AuthGateProps) {
 
     setErrorMessage('');
     setInfoMessage('');
-    window.history.replaceState(null, '', window.location.pathname);
+    window.history.replaceState(null, '', '/login');
     setPending(true);
     try {
       await revoke;
@@ -456,10 +456,6 @@ export function AuthGate({ children }: AuthGateProps) {
     setInfoMessage('');
 
     if (mode === 'register') {
-      if (!displayName.trim()) {
-        setErrorMessage('Vui lòng nhập tên gian hàng hoặc họ tên của bạn.');
-        return;
-      }
       const cleanPhone = contactPhone.trim();
       if (cleanPhone && !/^[0-9+\-\s()]{8,20}$/.test(cleanPhone)) {
         setErrorMessage('Số điện thoại liên hệ không hợp lệ (chỉ gồm chữ số, 8–20 ký tự).');
@@ -821,103 +817,6 @@ export function AuthGate({ children }: AuthGateProps) {
             )}
 
             <form onSubmit={submit} className="mt-4 space-y-3.5">
-              {/* Registration-only shop profile onboarding fields in horizontal 2-col grid */}
-              {registering && (
-                <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="shop-display-name" className="text-xs font-semibold text-slate-800">
-                      Tên gian hàng / Họ và tên <span className="text-red-600">*</span>
-                    </label>
-                    <div className="relative mt-1">
-                      <Store
-                        className="absolute top-2.5 left-3 h-4 w-4 text-slate-500"
-                        aria-hidden="true"
-                      />
-                      <input
-                        id="shop-display-name"
-                        type="text"
-                        required
-                        maxLength={80}
-                        disabled={pending || sendingOtp}
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        placeholder="Thời Trang An Nhiên"
-                        autoComplete="organization"
-                        className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm placeholder:text-slate-400"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="shop-phone" className="text-xs font-semibold text-slate-800">
-                      Số điện thoại / Zalo <span className="font-normal text-slate-500">(tùy chọn)</span>
-                    </label>
-                    <div className="relative mt-1">
-                      <Phone
-                        className="absolute top-2.5 left-3 h-4 w-4 text-slate-500"
-                        aria-hidden="true"
-                      />
-                      <input
-                        id="shop-phone"
-                        type="tel"
-                        maxLength={20}
-                        disabled={pending || sendingOtp}
-                        value={contactPhone}
-                        onChange={(e) => setContactPhone(e.target.value)}
-                        placeholder="0901 234 567"
-                        autoComplete="tel"
-                        className="font-mono-num w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm placeholder:text-slate-400"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label htmlFor="shop-platform" className="text-xs font-semibold text-slate-800">
-                      Sàn bán hàng chính
-                    </label>
-                    <select
-                      id="shop-platform"
-                      disabled={pending || sendingOtp}
-                      value={primaryPlatform}
-                      onChange={(e) => setPrimaryPlatform(e.target.value as PlatformChoice)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900"
-                    >
-                      {PLATFORM_CHOICES.map((p) => (
-                        <option key={p} value={p}>
-                          {p}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label htmlFor="shop-industry" className="text-xs font-semibold text-slate-800">
-                      Ngành hàng chủ lực
-                    </label>
-                    <div className="relative mt-1">
-                      <Building2
-                        className="pointer-events-none absolute top-2.5 left-2.5 h-4 w-4 text-slate-400"
-                        aria-hidden="true"
-                      />
-                      <select
-                        id="shop-industry"
-                        disabled={pending || sendingOtp}
-                        value={industry}
-                        onChange={(e) => setIndustry(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-2.5 pl-8 text-sm text-slate-900"
-                      >
-                        <option value="">Chọn ngành hàng (tùy chọn)</option>
-                        {INDUSTRY_CHOICES.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              )}
-
               {/* Email (+ OTP inline horizontally on desktop during signup) */}
               <div
                 className={`grid grid-cols-1 gap-3.5 ${
@@ -1095,6 +994,112 @@ export function AuthGate({ children }: AuthGateProps) {
                   onGenerate={handleGeneratePassword}
                   disabled={pending || sendingOtp}
                 />
+              )}
+
+              {registering && (
+                <details className="rp-disclosure group rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
+                  <summary className="flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-slate-700">
+                    <span>Thông tin gian hàng (tùy chọn — có thể cập nhật sau)</span>
+                    <span className="text-[11px] font-medium text-[var(--color-primary)] group-open:hidden">
+                      Mở rộng
+                    </span>
+                    <span className="hidden text-[11px] font-medium text-slate-500 group-open:inline">
+                      Thu gọn
+                    </span>
+                  </summary>
+                  <div className="mt-3 grid grid-cols-1 gap-3 border-t border-slate-200/70 pt-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="shop-display-name" className="text-xs font-semibold text-slate-800">
+                        Tên gian hàng / Họ và tên
+                      </label>
+                      <div className="relative mt-1">
+                        <Store
+                          className="absolute top-2.5 left-3 h-4 w-4 text-slate-500"
+                          aria-hidden="true"
+                        />
+                        <input
+                          id="shop-display-name"
+                          type="text"
+                          maxLength={80}
+                          disabled={pending || sendingOtp}
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          placeholder="Thời Trang An Nhiên"
+                          autoComplete="organization"
+                          className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm placeholder:text-slate-400"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="shop-phone" className="text-xs font-semibold text-slate-800">
+                        Số điện thoại / Zalo
+                      </label>
+                      <div className="relative mt-1">
+                        <Phone
+                          className="absolute top-2.5 left-3 h-4 w-4 text-slate-500"
+                          aria-hidden="true"
+                        />
+                        <input
+                          id="shop-phone"
+                          type="tel"
+                          maxLength={20}
+                          disabled={pending || sendingOtp}
+                          value={contactPhone}
+                          onChange={(e) => setContactPhone(e.target.value)}
+                          placeholder="0901 234 567"
+                          autoComplete="tel"
+                          className="font-mono-num w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm placeholder:text-slate-400"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="shop-platform" className="text-xs font-semibold text-slate-800">
+                        Sàn bán hàng chính
+                      </label>
+                      <select
+                        id="shop-platform"
+                        disabled={pending || sendingOtp}
+                        value={primaryPlatform}
+                        onChange={(e) => setPrimaryPlatform(e.target.value as PlatformChoice)}
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900"
+                      >
+                        {PLATFORM_CHOICES.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="shop-industry" className="text-xs font-semibold text-slate-800">
+                        Ngành hàng chủ lực
+                      </label>
+                      <div className="relative mt-1">
+                        <Building2
+                          className="pointer-events-none absolute top-2.5 left-2.5 h-4 w-4 text-slate-400"
+                          aria-hidden="true"
+                        />
+                        <select
+                          id="shop-industry"
+                          disabled={pending || sendingOtp}
+                          value={industry}
+                          onChange={(e) => setIndustry(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-2.5 pl-8 text-sm text-slate-900"
+                        >
+                          <option value="">Chọn ngành hàng (tùy chọn)</option>
+                          {INDUSTRY_CHOICES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </details>
               )}
 
               {registering && (

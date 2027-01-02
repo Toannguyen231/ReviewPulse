@@ -497,7 +497,7 @@ function Dashboard({ shop, signOut }: { shop: Shop; signOut: () => void }) {
           onOpenAccount={() => openAccount('profile')}
         />
 
-        <main className="mx-auto w-full max-w-[1400px] flex-1 space-y-5 px-4 pt-5 pb-20 sm:px-6">
+        <main className="mx-auto w-full max-w-[1400px] flex-1 space-y-5 px-4 pt-5 pb-24 sm:px-6">
           {announcement?.enabled &&
             announcement.message &&
             dismissedBannerKey !== `${announcement.tone}:${announcement.title}:${announcement.message}` && (
